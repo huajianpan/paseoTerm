@@ -10,7 +10,7 @@ import { assertScopedHttpUrl, DeviceScopeError } from "./worker/device-scope.js"
 
 const PLATFORM = "https://paseoterm.example.com";
 const TOKEN = "dommap-fixture-token-not-a-secret";
-const POOL = ["example.com", "0591.qzz.io"];
+const POOL = ["example.com", "svc.example.com"];
 const WEB_UI_SESSION_COOKIE = "__Host-" + "mesh_v2_session";
 
 function memoryD1() {
@@ -59,7 +59,7 @@ export async function runDommapPins(check) {
   check("DOMMAP slug normalization folds punctuation and unicode",
     normalizeSlug("  Alpha  Box / 01  ") === "alpha-box-01" && normalizeSlug("Café Node") === "cafe-node");
   check("DOMMAP settings default to the dual-domain pool and platform domain",
-    JSON.stringify(DEFAULT_SERVICE_DOMAINS) === JSON.stringify(["0591.qzz.io"]) && DEFAULT_PLATFORM_DOMAIN === "paseoterm.0591.qzz.io");
+    JSON.stringify(DEFAULT_SERVICE_DOMAINS) === JSON.stringify(["svc.example.com"]) && DEFAULT_PLATFORM_DOMAIN === "paseoterm.svc.example.com");
   check("DOMMAP forwarded host prefers x-forwarded-host and strips ports",
     forwardedHost(new Headers({ host: "ignored.test", "x-forwarded-host": "Alpha-3000.example.com:443" })) === "alpha-3000.example.com"
       && forwardedHost(new Headers({ host: "fallback.test:8443" })) === "fallback.test");
@@ -73,16 +73,16 @@ export async function runDommapPins(check) {
       && parseServiceHost("alpha-4000.example.com", []) === null);
   check("DOMMAP allowed domains default to all, intersect in pool order, and fail closed for []",
     serviceAllowsDomain({ allowedDomains: null }, "example.com")
-      && serviceAllowsDomain({ allowedDomains: null }, "0591.qzz.io")
-      && serviceAllowsDomain({ allowedDomains: ["0591.qzz.io"] }, "0591.qzz.io")
-      && !serviceAllowsDomain({ allowedDomains: ["0591.qzz.io"] }, "example.com")
+      && serviceAllowsDomain({ allowedDomains: null }, "svc.example.com")
+      && serviceAllowsDomain({ allowedDomains: ["svc.example.com"] }, "svc.example.com")
+      && !serviceAllowsDomain({ allowedDomains: ["svc.example.com"] }, "example.com")
       && !serviceAllowsDomain({ allowedDomains: [] }, "example.com")
       && JSON.stringify(allowedServiceDomains({ allowedDomains: ["example.com"] }, POOL)) === JSON.stringify(["example.com"]));
   check("DOMMAP links preserve pool priority, intersect allowed domains, and carry entry paths",
     JSON.stringify(serviceSubdomainLinks({ port: 6080, path: "/app?x=1", allowedDomains: null }, POOL, "Alpha Box"))
-      === JSON.stringify(["https://alpha-box-6080.example.com/app?x=1", "https://alpha-box-6080.0591.qzz.io/app?x=1"])
-      && JSON.stringify(serviceSubdomainLinks({ port: 6080, path: "/", allowedDomains: ["0591.qzz.io"] }, POOL, "Alpha Box"))
-        === JSON.stringify(["https://alpha-box-6080.0591.qzz.io/"])
+      === JSON.stringify(["https://alpha-box-6080.example.com/app?x=1", "https://alpha-box-6080.svc.example.com/app?x=1"])
+      && JSON.stringify(serviceSubdomainLinks({ port: 6080, path: "/", allowedDomains: ["svc.example.com"] }, POOL, "Alpha Box"))
+        === JSON.stringify(["https://alpha-box-6080.svc.example.com/"])
       && serviceSubdomainLinks({ port: 6080, path: "/", allowedDomains: [] }, POOL, "Alpha Box").length === 0
       && serviceSubdomainLinks({ port: 6080, path: "/", allowedDomains: null }, [], "Alpha Box").length === 0);
   const vncPath = "/vnc.html?path=svc%2Fsrv_alpha%2F6080%2Fwebsockify&autoconnect=true";
@@ -92,7 +92,7 @@ export async function runDommapPins(check) {
         === "https://alpha-box-6080.example.com/vnc.html?path=websockify&autoconnect=true");
   check("DOMMAP parent-cookie domain and enablement follow current settings",
     serviceParentCookieDomain("paseoterm.example.com", POOL) === "example.com"
-      && serviceParentCookieDomain("paseoterm.0591.qzz.io", POOL) === "0591.qzz.io"
+      && serviceParentCookieDomain("paseoterm.svc.example.com", POOL) === "svc.example.com"
       && serviceParentCookieDomain("paseoterm.example.test", POOL) === ""
       && dommapEnabled({ platformDomain: DEFAULT_PLATFORM_DOMAIN, serviceDomains: POOL })
       && !dommapEnabled({ platformDomain: "", serviceDomains: POOL })
@@ -114,8 +114,8 @@ export async function runDommapPins(check) {
   ];
   const serviceRows = [
     { peer_id: "srv_alpha", name: "Grafana", port: 3000, allowed_domains: null },
-    { peer_id: "srv_beta", name: "Grafana", port: 3000, allowed_domains: '["0591.qzz.io"]' },
-    { peer_id: "srv_alpha", name: "Only Qzz", port: 9090, allowed_domains: '["0591.qzz.io"]' },
+    { peer_id: "srv_beta", name: "Grafana", port: 3000, allowed_domains: '["svc.example.com"]' },
+    { peer_id: "srv_alpha", name: "Only Qzz", port: 9090, allowed_domains: '["svc.example.com"]' },
     { peer_id: "srv_alpha", name: "Closed", port: 7070, allowed_domains: "[]" },
     { peer_id: "srv_alpha", name: "TwinSvc", port: 6000, allowed_domains: null },
     { peer_id: "srv_beta", name: "TwinSvc", port: 6000, allowed_domains: null },
@@ -127,12 +127,12 @@ export async function runDommapPins(check) {
     resolve("alpha-box-7070.example.com").status === 404);
   check("DOMMAP service-name fallback is unique after domain filtering",
     resolve("grafana-3000.example.com").status === 200 && resolve("grafana-3000.example.com").peerId === "srv_alpha"
-      && resolve("grafana-3000.0591.qzz.io").status === 409 && resolve("grafana-3000.0591.qzz.io").candidates.length === 2);
+      && resolve("grafana-3000.svc.example.com").status === 409 && resolve("grafana-3000.svc.example.com").candidates.length === 2);
   check("DOMMAP allowed-domain mismatches become 404 and [] disables every domain",
     resolve("only-qzz-9090.example.com").status === 404
-      && resolve("only-qzz-9090.0591.qzz.io").status === 200
+      && resolve("only-qzz-9090.svc.example.com").status === 200
       && resolve("closed-7070.example.com").status === 404
-      && resolve("closed-7070.0591.qzz.io").status === 404);
+      && resolve("closed-7070.svc.example.com").status === 404);
   check("DOMMAP ambiguous service names return candidates and misses return 404",
     resolve("twinsvc-6000.example.com").status === 409 && resolve("missing-1234.example.com").status === 404);
   check("DOMMAP ambiguous device names return 409 while SSH devices resolve for an explicit error",
@@ -185,8 +185,8 @@ export async function runDommapPins(check) {
     const addService = DB.sqlite.prepare(`INSERT INTO peer_services
       (peer_id, name, port, path, is_public, visibility, allowed_domains, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     addService.run("srv_alpha", "Grafana", 3000, "/dash?tab=1", 0, "private", null, created);
-    addService.run("srv_beta", "Grafana", 3000, "/other", 0, "private", '["0591.qzz.io"]', created);
-    addService.run("srv_alpha", "Only Qzz", 9090, "/dash", 0, "private", '["0591.qzz.io"]', created);
+    addService.run("srv_beta", "Grafana", 3000, "/other", 0, "private", '["svc.example.com"]', created);
+    addService.run("srv_alpha", "Only Qzz", 9090, "/dash", 0, "private", '["svc.example.com"]', created);
     addService.run("srv_alpha", "Closed", 7070, "/", 0, "private", "[]", created);
     addService.run("srv_alpha", "TwinSvc", 6000, "/", 0, "private", null, created);
     addService.run("srv_beta", "TwinSvc", 6000, "/", 0, "private", null, created);
@@ -208,13 +208,13 @@ export async function runDommapPins(check) {
 
     const addQzz = await api("/api/peers/srv_alpha/services", {
       method: "POST", headers: { ...auth, "content-type": "application/json" },
-      body: { name: "Qzz Only", port: 5050, path: "/x?y=1", allowedDomains: ["0591.qzz.io"] },
+      body: { name: "Qzz Only", port: 5050, path: "/x?y=1", allowedDomains: ["svc.example.com"] },
     });
     const addQzzBody = await addQzz.json();
     check("DOMMAP service API stores an explicit allowlist and returns intersect links",
       addQzz.status === 201
-        && JSON.stringify(addQzzBody.service?.allowedDomains) === JSON.stringify(["0591.qzz.io"])
-        && JSON.stringify(addQzzBody.service?.subdomainLinks) === JSON.stringify(["https://alpha-box-5050.0591.qzz.io/x?y=1"]));
+        && JSON.stringify(addQzzBody.service?.allowedDomains) === JSON.stringify(["svc.example.com"])
+        && JSON.stringify(addQzzBody.service?.subdomainLinks) === JSON.stringify(["https://alpha-box-5050.svc.example.com/x?y=1"]));
     const patchClosed = await api("/api/peers/srv_alpha/services?name=Qzz%20Only", {
       method: "PATCH", headers: { ...auth, "content-type": "application/json" },
       body: { name: "Qzz Only", port: 5050, path: "/x?y=1", allowedDomains: [] },
@@ -234,7 +234,7 @@ export async function runDommapPins(check) {
     check("DOMMAP platform_service omit semantics survive an undefined object property",
       internalInput?.allowedDomains === null && internalInput?.allowedDomainsProvided === false);
     check("DOMMAP domain-pool 0 entries are empty items",
-      JSON.stringify(_dommapForTests.svcDomainPoolInput("example.com\n0\n0591.qzz.io")) === JSON.stringify(POOL)
+      JSON.stringify(_dommapForTests.svcDomainPoolInput("example.com\n0\nsvc.example.com")) === JSON.stringify(POOL)
         && JSON.stringify(_dommapForTests.svcDomainPoolInput(["0"])) === "[]");
 
     const listBody = await (await api("/api/peers/srv_alpha/services", { headers: auth })).json();
@@ -295,16 +295,16 @@ export async function runDommapPins(check) {
     check("DOMMAP service allowlist rejects a configured domain with 404 before auth",
       closedQzz.status === 404 && (await closedQzz.json()).error === "service_not_found");
     const onlyQzzWrong = await service("only-qzz-9090.example.com", "/", { headers: { ...auth, accept: "application/json" } });
-    const onlyQzzRight = await service("only-qzz-9090.0591.qzz.io", "/", { headers: auth });
+    const onlyQzzRight = await service("only-qzz-9090.svc.example.com", "/", { headers: auth });
     check("DOMMAP allowlist is evaluated per hostname", onlyQzzWrong.status === 404 && onlyQzzRight.status === 200);
-    const ambiguous = await service("grafana-3000.0591.qzz.io", "/", { headers: { ...auth, accept: "application/json" } });
+    const ambiguous = await service("grafana-3000.svc.example.com", "/", { headers: { ...auth, accept: "application/json" } });
     check("DOMMAP ambiguous service-name hosts return 409 with candidates",
       ambiguous.status === 409 && (await ambiguous.json()).error === "service_ambiguous");
     const sshJson = await service("ssh-box-22.example.com", "/", { headers: { ...auth, accept: "application/json" } });
     check("DOMMAP SSH peer subdomains return an explicit unsupported error",
       sshJson.status === 400 && (await sshJson.json()).error === "ssh_service_unsupported");
 
-    const ticketHost = "only-qzz-9090.0591.qzz.io";
+    const ticketHost = "only-qzz-9090.svc.example.com";
     const unauthGate = await service(ticketHost, "/dash?mode=1", { headers: { accept: "text/html" } });
     const gateLocation = new URL(unauthGate.headers.get("location") || "https://invalid.test/");
     const jsonTicket = await api(`/api/dommap/ticket?${new URLSearchParams({ host: ticketHost, next: "/dash?mode=1" })}`, {
@@ -355,7 +355,7 @@ export async function runDommapPins(check) {
       /mesh_svc=/.test(parentCookie) && /Domain=\.example\.best/i.test(parentCookie) && /Path=\//i.test(parentCookie)
         && /HttpOnly/i.test(parentCookie) && /Secure/i.test(parentCookie) && /SameSite=Lax/i.test(parentCookie));
     const parentCall = await service("grafana-3000.example.com", "/dash", { headers: { cookie: cookiePair(parentCookie) } });
-    const qzzParent = await service("only-qzz-9090.0591.qzz.io", "/dash", {
+    const qzzParent = await service("only-qzz-9090.svc.example.com", "/dash", {
       headers: { cookie: cookiePair(parentCookie), accept: "text/html" },
     });
     check("DOMMAP mesh_svc auto-auth works on example and does not apply to qzz",

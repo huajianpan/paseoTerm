@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy paseo-mesh to Cloudflare account 07344808 (B97274247@126.com).
-(Account choice made by the user 2026-11-19: deploy to the second account.)
+"""Deploy paseo-mesh to your Cloudflare account.
 
 Follows the wx-hub playbook: module-format multipart upload, all bindings
 declared in the upload metadata (redeploys must replay them verbatim).
@@ -32,8 +31,13 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-from dynamic_credentials import dynamic_credential_entry, ensure_allowed_url
+try:  # optional local credential helper; plain env vars work without it
+    sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
+    from dynamic_credentials import dynamic_credential_entry, ensure_allowed_url
+except Exception:
+    dynamic_credential_entry = None
+    def ensure_allowed_url(url, hosts):
+        assert any(h in url for h in hosts), url
 
 ACCOUNT = os.environ.get("CF_ACCOUNT_ID", "").strip()
 BASE = "https://api.cloudflare.com/client/v4"
@@ -75,7 +79,7 @@ def call(method, path, *, bearer=None, **kwargs):
     ensure_allowed_url(url, ["api.cloudflare.com"])
     token = bearer or os.environ.get("CF_API_TOKEN")
     if not token:
-        token = dynamic_credential_entry("custom.cloudflare", "access_token")["surrogate"]
+        token = dynamic_credential_entry("custom.cloudflare", "access_token")["surrogate"] if dynamic_credential_entry else ""
     headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
     resp = requests.request(method, url, headers=headers, timeout=60, **kwargs)
     try:

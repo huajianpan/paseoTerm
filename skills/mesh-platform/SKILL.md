@@ -17,7 +17,7 @@ Agent 通过云端工具操作 paseoTerm。先查手册确认工具、参数和�
 - **审批** 有 `plan`（只读规划）、`ask`（命令和文件写入逐次审批）、`auto`（按配置的风险阈值自动执行）、`bypass`（直接执行允许的操作）四种模式。严重风险平台操作始终要求手打确认。硬拦截适用于全部模式。
 - **CRONMOD**：平台定时任务，复用 `cron_jobs`、`cron_runs` 和现有 `/api/cron` API；每个定义可指向一个或多个真实 peer。定时 Agent 任务由云端 run 承接，peer 作为本轮目标范围参数；命令任务仍走既有命令通道。
 - **BACKUPMOD**：平台配置的加密导出和恢复。备份不包含配对凭证、私钥、Agent 会话、聊天记录、运行记录或客户机文件。
-- **服务隧道**：端口免登记——登录用户经 `/svc/:peerId/:port/...` 或 `<设备slug>-<端口>.<域名池域名>` 可直达任意监听端口；未登录访客只能打开被标为公开的端口（端口标记、设备覆盖、全局默认三层解析）。默认域名池为 `example.com`、`0591.qzz.io`，每项端口标记可用 `allowedDomains` 限定允许的池域名。Paseo peer 需支持服务隧道的 daemon；SSH peer 经 SSH 主机直连地址打开。
+- **服务隧道**：端口免登记——登录用户经 `/svc/:peerId/:port/...` 或 `<设备slug>-<端口>.<域名池域名>` 可直达任意监听端口；未登录访客只能打开被标为公开的端口（端口标记、设备覆盖、全局默认三层解析）。默认域名池为 `example.com`、`svc.example.com`，每项端口标记可用 `allowedDomains` 限定允许的池域名。Paseo peer 需支持服务隧道的 daemon；SSH peer 经 SSH 主机直连地址打开。
 
 ## 会话、片段与 Agent 文档
 
@@ -177,7 +177,7 @@ ping 类任务未给目标或次数时使用命令 `ping -c 3 -W 2 1.1.1.1`。�
 - `GET /api/peers/:id/services` → `{services:[...],candidates:[...],svcSettings:{serviceDomains,platformDomain},tunnelSupported,...}`；每项服务含 `allowedDomains` 和 `subdomainLinks`。`POST/PATCH` 服务字段可带 `allowedDomains`：省略或 `null` = 全部池域名，`[]` = 仅 `/svc`；名称冲突 409，`DELETE /api/peers/:id/services?name=...` 删除。`GET/PUT /api/services/settings` 管理 `serviceDomains` 与 `platformDomain`，空池或空平台域禁用子域入口。`POST /api/peers/:id/services/probe` 探测，返回能力或 409/503。真实 peer 不存在为 404。
 - 服务入口为 `/svc/:peerId/:port/...` 或服务子域；应从控制台生成的链接打开，不自行拼接含令牌 URL。Paseo 隧道依赖 daemon 支持，SSH 走已配置的 SSH 连接。
 
-私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.0591.qzz.io` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台自身登录 Cookie 保持 host-only；服务会话 8 小时。
+私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.svc.example.com` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台自身登录 Cookie 保持 host-only；服务会话 8 小时。
 
 Cookie 是 API 客户端主口径：先 `POST /api/login` 保存 Cookie jar，再访问 `*.example.com` 服务子域。Bearer 是平台级备选，泄露面等同平台登录态，不要写死进程序；每端口独立令牌列为后续可选。示例和代理部署见仓库 README。`mesh_svc` 不能调用平台 API；直连 `workers.dev` 伪造 `x-forwarded-host` 只会改变路由目标，不会放宽鉴权。
 

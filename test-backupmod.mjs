@@ -83,7 +83,7 @@ export async function runBackupPins(check) {
       ('srv_create', 'New peer', 'new-peer', '', '[]', 'paseo', '', '', '', 0),
       ('srv_alias', 'Busy alias', 'taken', '', '[]', 'paseo', '', '', '', 0)`, fixture.token);
     run(source, `INSERT INTO peer_services (peer_id, name, port, path, allowed_domains, created) VALUES
-      ('srv_backup', 'Local UI', 9123, '/app', '["0591.qzz.io"]', 12), ('srv_other', 'Should skip', 9110, '/', NULL, 12)`);
+      ('srv_backup', 'Local UI', 9123, '/app', '["svc.example.com"]', 12), ('srv_other', 'Should skip', 9110, '/', NULL, 12)`);
     run(source, "INSERT INTO paseo_cloud_peers (id, cwd, home, files_dir, offer_enc, offer_iv) VALUES ('srv_backup','/work','/home','/shared',?,'pair-iv')", fixture.pair);
     run(source, "INSERT INTO ssh_cloud_peers (id, name, at_name, host, user, agent_cmd, work_dir, label, sandbox_dir, key_enc) VALUES ('srv_other','Other','other','example.test','fixture','pi -p','/work','pi','/files',?)", fixture.ssh);
     run(source, `INSERT INTO llm_endpoints (id, name, base_url, api_key_enc, api_key_iv, models_json, custom_headers_json, is_default)
@@ -96,7 +96,7 @@ export async function runBackupPins(check) {
     run(source, "UPDATE peers SET svc_forward = 'on', svc_public = 'public' WHERE server_id = 'srv_backup'");
     run(source, "UPDATE peer_services SET visibility = 'public' WHERE peer_id = 'srv_backup' AND name = 'Local UI'");
     run(source, `INSERT INTO svc_settings (id, auto_forward, auto_public, service_domains, platform_domain)
-      VALUES (1, 1, 0, '["0591.qzz.io","example.com"]', 'paseoterm.example.com')`);
+      VALUES (1, 1, 0, '["svc.example.com","example.com"]', 'paseoterm.example.com')`);
     run(source, "INSERT INTO snippets (id, title, lang, tags, content, created_at, updated_at) VALUES ('snip_1', 'Deploy', 'sh', 'ops', 'echo deploy', 10, 11)");
     run(source, "INSERT INTO cloud_skills (id, name, description, body, enabled, created_at, updated_at) VALUES ('skill_1', 'ops-skill', 'Ops skill', 'do ops', 1, 10, 11)");
     run(source, "INSERT INTO mcp_servers (id, name, url, headers, enabled, created_at, updated_at) VALUES ('mcp_1', 'tools', 'https://mcp.example/rpc', '{\"x\":\"y\"}', 1, 10, 11)");
@@ -123,12 +123,12 @@ export async function runBackupPins(check) {
       && config.llm_endpoints.length === 2 && config.default_endpoint === "ep_keep" && config.cron_jobs.length === 2);
     check("BACKUPMOD export: service layers, snippets, skills, MCP, notes and monitor config are projected",
       config.svc_settings.auto_forward === 1 && config.svc_settings.auto_public === 0
-        && JSON.stringify(config.svc_settings.service_domains) === JSON.stringify(["0591.qzz.io", "example.com"])
+        && JSON.stringify(config.svc_settings.service_domains) === JSON.stringify(["svc.example.com", "example.com"])
         && config.svc_settings.platform_domain === "paseoterm.example.com"
         && config.peers.find((row) => row.server_id === "srv_backup").svc_forward === "on"
         && config.peers.find((row) => row.server_id === "srv_backup").svc_public === "public"
         && config.peer_services.find((row) => row.name === "Local UI").visibility === "public"
-        && JSON.stringify(config.peer_services.find((row) => row.name === "Local UI").allowed_domains) === JSON.stringify(["0591.qzz.io"])
+        && JSON.stringify(config.peer_services.find((row) => row.name === "Local UI").allowed_domains) === JSON.stringify(["svc.example.com"])
         && config.snippets[0]?.content === "echo deploy" && config.cloud_skills[0]?.name === "ops-skill"
         && config.mcp_servers[0]?.url === "https://mcp.example/rpc" && config.agent_notes[0]?.value === "remember this"
         && config.monitor_config?.json.enabled === true);
@@ -241,12 +241,12 @@ export async function runBackupPins(check) {
       && restoredLimits.upload_pace_mib_s === 0);
     check("BACKUPMOD merge: service layers, snippets, skills, MCP, notes and monitor config are restored",
       read(destination, "SELECT auto_forward FROM svc_settings WHERE id = 1").auto_forward === 1
-        && JSON.stringify(JSON.parse(read(destination, "SELECT service_domains FROM svc_settings WHERE id = 1").service_domains)) === JSON.stringify(["0591.qzz.io", "example.com"])
+        && JSON.stringify(JSON.parse(read(destination, "SELECT service_domains FROM svc_settings WHERE id = 1").service_domains)) === JSON.stringify(["svc.example.com", "example.com"])
         && read(destination, "SELECT platform_domain FROM svc_settings WHERE id = 1").platform_domain === "paseoterm.example.com"
         && read(destination, "SELECT svc_forward, svc_public FROM peers WHERE server_id = 'srv_backup'").svc_forward === "on"
         && read(destination, "SELECT visibility, is_public, allowed_domains FROM peer_services WHERE peer_id = 'srv_backup' AND name = 'Local UI'").visibility === "public"
         && read(destination, "SELECT visibility, is_public, allowed_domains FROM peer_services WHERE peer_id = 'srv_backup' AND name = 'Local UI'").is_public === 1
-        && JSON.stringify(JSON.parse(read(destination, "SELECT allowed_domains FROM peer_services WHERE peer_id = 'srv_backup' AND name = 'Local UI'").allowed_domains)) === JSON.stringify(["0591.qzz.io"])
+        && JSON.stringify(JSON.parse(read(destination, "SELECT allowed_domains FROM peer_services WHERE peer_id = 'srv_backup' AND name = 'Local UI'").allowed_domains)) === JSON.stringify(["svc.example.com"])
         && read(destination, "SELECT content FROM snippets WHERE id = 'snip_1'").content === "echo deploy"
         && read(destination, "SELECT body FROM cloud_skills WHERE name = 'ops-skill'").body === "do ops"
         && read(destination, "SELECT url FROM mcp_servers WHERE name = 'tools'").url === "https://mcp.example/rpc"

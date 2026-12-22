@@ -292,8 +292,8 @@ CREATE TABLE IF NOT EXISTS svc_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   auto_forward INTEGER NOT NULL DEFAULT 0 CHECK (auto_forward IN (0, 1)),
   auto_public INTEGER NOT NULL DEFAULT 0 CHECK (auto_public IN (0, 1)),
-  service_domains TEXT NOT NULL DEFAULT '["0591.qzz.io"]',
-  platform_domain TEXT NOT NULL DEFAULT 'paseoterm.0591.qzz.io'
+  service_domains TEXT NOT NULL DEFAULT '["svc.example.com"]',
+  platform_domain TEXT NOT NULL DEFAULT 'paseoterm.svc.example.com'
 );
 CREATE TABLE IF NOT EXISTS svc_candidates (
   peer_id TEXT NOT NULL REFERENCES peers(server_id) ON DELETE CASCADE,
@@ -16825,7 +16825,7 @@ const workerRoutes = {
         const autoPublic = Object.hasOwn(body, "autoPublic") ? body.autoPublic === true : current.autoPublic;
         const platformDomain = Object.hasOwn(body, "platformDomain") ? svcPlatformDomainInput(body.platformDomain) : current.platformDomain;
         // Single-domain model: the service domain is the platform domain's
-        // parent (paseoterm.0591.qzz.io -> 0591.qzz.io); no pool concept.
+        // parent (paseoterm.svc.example.com -> svc.example.com); no pool concept.
         const serviceDomains = Object.hasOwn(body, "serviceDomains")
           ? svcDomainPoolInput(body.serviceDomains)
           : platformDomain && platformDomain.includes(".")
