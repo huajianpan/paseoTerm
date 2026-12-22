@@ -1,0 +1,37 @@
+# SSH peer definitions hold real credentials (keys paths / passwords).
+# They live ONLY on the Adapter host — never commit them.
+adapter/ssh-peers.json
+.mesh-token
+.ssh-master-key
+node_modules/
+cloud-spike/
+hidden/
+mobile-verify/
+*.log
+__pycache__/
+
+# build deps & scratch (added 2026-11-27 commit pass)
+worker/node_modules
+worker/build/node_modules/
+web/node_modules/
+web/dist/
+verify-scratch/
+unify-verify/
+
+# watchdog / codex runtime state
+.*-watchdog-state
+codex-*.state
+.wrangler/
+
+# round scaffolding & generated artifacts (added 2026-12-02 repo cleanup)
+ui-shots/
+/run-codex-*.sh
+/*-codex-prompt.txt
+/*-output.txt
+/*-codex.service
+/codex-*.log
+verify-output.txt
+web/node_modules
+
+.env*
+!.env.example

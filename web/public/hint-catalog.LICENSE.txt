@@ -1,0 +1,19 @@
+HINTCAT terminal completion catalog
+===================================
+
+Command metadata in hint-catalog.json is derived from carapace-bin.
+
+carapace-bin
+  https://github.com/rsteube/carapace-bin
+  MIT License
+  Copyright (c) 2020 rsteube
+
+The completion matcher in web/src/lib/hint-engine.ts is a TypeScript port of
+motty's completion matcher (internal/completion/matcher.go and catalog.go).
+
+motty
+  https://github.com/t8y2/motty
+  Apache License 2.0
+
+The MIT and Apache-2.0 license texts apply to the corresponding upstream work.
+This file is attribution only; it does not change the license of paseoTerm.

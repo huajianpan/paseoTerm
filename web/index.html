@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="paseoTerm 新一代控制台" />
+    <meta name="theme-color" content="#09090b" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/paseo-mesh-512.png" />
+    <title>paseoTerm</title>
+    <script>
+      (function () {
+        let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+        try {
+          const theme = localStorage.getItem("paseoterm-v2-theme");
+          if (theme === "dark" || theme === "light") dark = theme === "dark";
+        } catch {}
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.classList.toggle("dark", dark);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>请启用 JavaScript 以使用 paseoTerm 控制台。</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

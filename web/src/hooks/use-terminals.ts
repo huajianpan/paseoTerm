@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Mesh } from "@/hooks/use-mesh";
+import type { Peer } from "@/hooks/use-peers";
+import i18n from "@/lib/i18n";
+
+export type TermMeta = { sessionId: string; peerId: string; cwd?: string; createdAt?: number; attached?: boolean; cloud?: string };
+type TermLine = { seq?: number; data: string };
+type TermOutput = { lastSeq: number; lines: TermLine[] };
+type OutputListener = (data: string, reset?: boolean) => void;
+export type TermSession = {
+  sid: string;
+  peerId: string;
+  cwd: string;
+  createdAt: number;
+  restored: boolean;
+  opened: boolean;
+  ended: boolean;
+  attachPending: boolean;
+  reconnects: number;
+  cols: number;
+  rows: number;
+  error: string;
+};
+
+const MAX_LINES = 2400;
+const BACKOFF = [1000, 2000, 5000, 10000];
+const CLOSED_KEY = "paseoTerm.termClosed";
+
+function closedLoad(): Record<string, string> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, string> : {};
+  } catch { return {}; }
+}
+
+function closedSave(ids: Record<string, string>) {
+  try { localStorage.setItem(CLOSED_KEY, JSON.stringify(ids)); } catch {}
+}
+
+function fresh(sid: string, peerId: string, cwd = "", restored = false, createdAt = 0): TermSession {
+  return {
+    sid, peerId, cwd, createdAt, restored, opened: false, ended: false, attachPending: false,
+    reconnects: 0, cols: 0, rows: 0, error: "",
+  };
+}
+
+export function useTerminals(mesh: Mesh, peers: Peer[]) {
+  const { send, subscribe, status, generation } = mesh;
+  const [sessions, setSessions] = useState<TermSession[]>([]);
+  const [active, setActive] = useState("");
+  const activeRef = useRef("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const mirror = useRef(new Map<string, TermSession>());
+  const output = useRef(new Map<string, TermOutput>());
+  const outputListeners = useRef(new Map<string, OutputListener>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const watchdogs = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const closed = useRef<Record<string, string>>(closedLoad());
+  const peersRef = useRef(peers);
+  peersRef.current = peers;
+
+  function commit(session: TermSession) {
+    mirror.current.set(session.sid, session);
+    setSessions((current) => {
+      const index = current.findIndex((item) => item.sid === session.sid);
+      if (index < 0) return [...current, session];
+      return current.map((item) => (item.sid === session.sid ? session : item));
+    });
+  }
+
+  function patch(sid: string, changes: Partial<TermSession>) {
+    const current = mirror.current.get(sid);
+    if (!current) return;
+    commit({ ...current, ...changes });
+  }
+
+  function appendOutput(sid: string, data: string, seq?: number) {
+    let buffer = output.current.get(sid);
+    if (!buffer) {
+      buffer = { lastSeq: 0, lines: [] };
+      output.current.set(sid, buffer);
+    }
+    if (seq !== undefined && buffer.lines.some((line) => line.seq === seq)) return;
+    buffer.lines.push({ seq, data });
+    if (buffer.lines.length > MAX_LINES) buffer.lines.shift();
+    if (seq !== undefined) buffer.lastSeq = Math.max(buffer.lastSeq, seq);
+    outputListeners.current.get(sid)?.(data);
+  }
+
+  // 全屏快照会从空终端开始解释绝对定位/清屏序列；它替换而不是追加当前屏幕。
+  // 同时清掉本地回放缓冲，避免后续 sinceSeq 把重置前的旧字节再次带回来。
+  function replaceOutput(sid: string) {
+    output.current.set(sid, { lastSeq: 0, lines: [] });
+    outputListeners.current.get(sid)?.("", true);
+  }
+
+  const subscribeOutput = useCallback((sid: string, listener: OutputListener) => {
+    outputListeners.current.set(sid, listener);
+    const buffer = output.current.get(sid);
+    if (buffer?.lines.length) listener(buffer.lines.map((line) => line.data).join(""));
+    return () => { outputListeners.current.delete(sid); };
+  }, []);
+
+  function sendOpen(session: TermSession) {
+    if (send({ type: "term_open", sessionId: session.sid, peerId: session.peerId, ...(session.cwd ? { cwd: session.cwd } : {}) })) return true;
+    return false;
+  }
+
+  function clearWatchdog(sid: string) {
+    const timer = watchdogs.current.get(sid);
+    if (timer) { clearTimeout(timer); watchdogs.current.delete(sid); }
+  }
+
+  // 附着看门狗：attach 发出后若 7 秒内既无 term_opened 也无输出/错误回执，
+  // 视为回执丢失（房间重建/连接抖动），清掉 attachPending 并按退避重试，
+  // 避免恢复会话永久停在「已恢复但无输出」。
+  function armWatchdog(sid: string) {
+    clearWatchdog(sid);
+    watchdogs.current.set(sid, setTimeout(() => {
+      watchdogs.current.delete(sid);
+      const live = mirror.current.get(sid);
+      if (!live || live.ended || live.opened || !live.attachPending) return;
+      patch(sid, { attachPending: false });
+      schedule(sid);
+    }, 7000));
+  }
+
+  function sendAttach(session: TermSession) {
+    patch(session.sid, { attachPending: true });
+    armWatchdog(session.sid);
+    if (send({ type: "term_attach", sessionId: session.sid, sinceSeq: output.current.get(session.sid)?.lastSeq ?? 0 })) return true;
+    return false;
+  }
+
+  function schedule(sid: string) {
+    if (timers.current.has(sid)) return;
+    const session = mirror.current.get(sid);
+    if (!session || session.ended) return;
+    const delay = BACKOFF[Math.min(session.reconnects, BACKOFF.length - 1)];
+    patch(sid, { reconnects: session.reconnects + 1 });
+    timers.current.set(sid, setTimeout(() => {
+      timers.current.delete(sid);
+      const live = mirror.current.get(sid);
+      if (!live || live.ended) return;
+      const sent = live.restored || live.opened ? sendAttach(live) : sendOpen(live);
+      if (!sent) schedule(sid);
+    }, delay));
+  }
+
+  const activate = useCallback((sid: string) => {
+    activeRef.current = sid;
+    setActive(sid);
+    const session = mirror.current.get(sid);
+    if (session?.restored && !session.opened && !session.ended && !session.attachPending && !timers.current.has(sid)) {
+      if (!sendAttach(session)) schedule(sid);
+    }
+  }, [send]);
+
+  useEffect(() => {
+    if (status !== "connected") return;
+    for (const [sid, peerId] of Object.entries(closed.current)) send({ type: "term_close", sessionId: sid, peerId });
+    for (const session of mirror.current.values()) {
+      if (session.ended || (session.restored && !session.opened && !session.attachPending && session.sid !== activeRef.current)) continue;
+      schedule(session.sid);
+    }
+    for (const peer of peersRef.current) {
+      if (peer.online || !peer.lastSeen || Date.now() - peer.lastSeen <= (peer.onlineWindowMs || 90000)) {
+        send({ type: "term_list", peerId: peer.serverId });
+      }
+    }
+  }, [generation, send, status]);
+
+  useEffect(() => {
+    return subscribe((frame) => {
+      const sid = String(frame.sessionId ?? "");
+      if (frame.type === "term_list") {
+        const list = Array.isArray(frame.sessions) ? frame.sessions as TermMeta[] : [];
+        const peerId = String(frame.peerId ?? "");
+        const seen = new Set(list.map((meta) => meta?.sessionId).filter(Boolean));
+        let reconciled = false;
+        for (const [sid, owner] of Object.entries(closed.current)) {
+          if (owner && owner !== peerId) continue;
+          if (seen.has(sid)) send({ type: "term_close", sessionId: sid, peerId });
+          else { delete closed.current[sid]; reconciled = true; }
+        }
+        if (reconciled) closedSave(closed.current);
+        for (const meta of list) {
+          if (!meta?.sessionId || Object.hasOwn(closed.current, meta.sessionId) || mirror.current.has(meta.sessionId)) continue;
+          const session = fresh(meta.sessionId, meta.peerId || peerId, meta.cwd || "", true, meta.createdAt || 0);
+          commit(session);
+          if (!activeRef.current) activate(session.sid);
+        }
+        // 清理幽灵恢复项：服务端清单里已不存在、从未附着成功、也没有任何输出的
+        // 恢复会话是注册表重建前的旧 id 残留，留着会显示成重复的「（恢复）」标签。
+        for (const session of [...mirror.current.values()]) {
+          if (session.peerId !== peerId || !session.restored || session.opened || output.current.has(session.sid)) continue;
+          if (seen.has(session.sid) || session.sid === activeRef.current) continue;
+          clearWatchdog(session.sid);
+          mirror.current.delete(session.sid);
+          setSessions((current) => current.filter((item) => item.sid !== session.sid));
+        }
+        return;
+      }
+      if (!sid) return;
+      const session = mirror.current.get(sid);
+      if (!session) return;
+      if (frame.type === "term_output") {
+        clearWatchdog(sid);
+        if (session.ended) return;
+        const data = String(frame.data ?? "");
+        const seq = typeof frame.seq === "number" ? frame.seq : undefined;
+        appendOutput(sid, data, seq);
+        return;
+      }
+      if (frame.type === "term_reset") {
+        if (session.ended) return;
+        replaceOutput(sid);
+        return;
+      }
+      if (frame.type === "term_opened") {
+        clearWatchdog(sid);
+        const timer = timers.current.get(sid);
+        if (timer) { clearTimeout(timer); timers.current.delete(sid); }
+        patch(sid, { opened: true, attachPending: false, reconnects: 0, error: "" });
+        if (session.cols && session.rows) send({ type: "term_input", sessionId: sid, data: "", resize: { cols: session.cols, rows: session.rows } });
+        setErrors((current) => { if (!(sid in current)) return current; const next = { ...current }; delete next[sid]; return next; });
+        return;
+      }
+      if (frame.type === "term_closed") {
+        clearWatchdog(sid);
+        const timer = timers.current.get(sid);
+        if (timer) { clearTimeout(timer); timers.current.delete(sid); }
+        patch(sid, { ended: true, attachPending: false });
+        appendOutput(sid, `\r\n[${i18n.t("会话已结束")}]\r\n`);
+        return;
+      }
+      if (frame.type === "term_error") {
+        clearWatchdog(sid);
+        const message = String(frame.error || i18n.t("终端错误"));
+        if (message === "unknown session") {
+          patch(sid, { ended: true, attachPending: false, error: message });
+          appendOutput(sid, `\r\n[${session.restored ? i18n.t("原会话已失效") : i18n.t("会话已结束")}]\r\n`);
+          return;
+        }
+        const peer = peersRef.current.find((item) => item.serverId === session.peerId);
+        const stale = !peer || (!peer.online && !!peer.lastSeen && Date.now() - peer.lastSeen > (peer.onlineWindowMs || 90000));
+        if (stale) {
+          patch(sid, { ended: true, attachPending: false, error: message });
+          appendOutput(sid, `\r\n[${i18n.t("终端错误")}] ${message}\r\n`);
+          return;
+        }
+        setErrors((current) => ({ ...current, [sid]: message }));
+        if (!session.ended) schedule(sid);
+      }
+    });
+  }, [activate, send, subscribe]);
+
+  useEffect(() => () => {
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
+    for (const timer of watchdogs.current.values()) clearTimeout(timer);
+    watchdogs.current.clear();
+  }, []);
+
+  const open = useCallback((peerId: string, cwd = "") => {
+    const sid = `ts-${crypto.randomUUID()}`;
+    const session = fresh(sid, peerId, cwd);
+    commit(session);
+    activate(sid);
+    if (!sendOpen(session)) schedule(sid);
+    return sid;
+  }, [activate, send]);
+
+  const restore = useCallback((sid: string, peerId: string, cwd = "", createdAt = 0) => {
+    const existing = mirror.current.get(sid);
+    if (existing && !existing.ended) {
+      activate(sid);
+      return sid;
+    }
+    output.current.delete(sid);
+    const session = fresh(sid, peerId, cwd, true, createdAt);
+    commit(session);
+    activate(sid);
+    return sid;
+  }, [activate]);
+
+  const close = useCallback((sid: string) => {
+    const timer = timers.current.get(sid);
+    if (timer) { clearTimeout(timer); timers.current.delete(sid); }
+    clearWatchdog(sid);
+    const closing = mirror.current.get(sid);
+    mirror.current.delete(sid);
+    output.current.delete(sid);
+    if (closing) {
+      closed.current[sid] = closing.peerId;
+      const keys = Object.keys(closed.current);
+      if (keys.length > 200) for (const key of keys.slice(0, keys.length - 200)) delete closed.current[key];
+      closedSave(closed.current);
+    }
+    send({ type: "term_close", sessionId: sid, ...(closing ? { peerId: closing.peerId } : {}) });
+    setSessions((current) => current.filter((session) => session.sid !== sid));
+    if (activeRef.current === sid) activate([...mirror.current.keys()].at(-1) ?? "");
+  }, [activate, send]);
+
+  const resize = useCallback((sid: string, cols: number, rows: number) => {
+    const session = mirror.current.get(sid);
+    if (!session || !cols || !rows || (session.cols === cols && session.rows === rows)) return;
+    patch(sid, { cols, rows });
+    send({ type: "term_input", sessionId: sid, data: "", resize: { cols, rows } });
+  }, [send]);
+
+  const input = useCallback((sid: string, data: string) => {
+    if (!data) return;
+    send({ type: "term_input", sessionId: sid, data });
+  }, [send]);
+
+  const refresh = useCallback((sid: string) => {
+    const session = mirror.current.get(sid);
+    if (!session) return;
+    if (!session.ended) {
+      replaceOutput(sid);
+      if (!sendAttach(session)) schedule(sid);
+      return;
+    }
+    // 会话已结束时刷新 = 在原页签位置重新打开终端（用户 2026-12-06）：
+    // 同 peer、同起始目录，新会话替换旧会话在列表中的位置。
+    const reopened = { ...fresh(`ts-${crypto.randomUUID()}`, session.peerId, session.cwd), cols: session.cols, rows: session.rows };
+    mirror.current.delete(sid);
+    output.current.delete(sid);
+    mirror.current.set(reopened.sid, reopened);
+    setSessions((current) => current.map((item) => (item.sid === sid ? reopened : item)));
+    if (activeRef.current === sid) activate(reopened.sid);
+    if (!sendOpen(reopened)) schedule(reopened.sid);
+  }, [activate, send]);
+
+  return { sessions, active, errors, setActive: activate, open, restore, close, resize, input, refresh, subscribeOutput };
+}

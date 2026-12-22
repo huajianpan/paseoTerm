@@ -1,0 +1,3 @@
+#!/bin/sh
+# mesh — paseoTerm 终端客户端入口（实际实现在同目录 mesh.mjs）
+exec node "$(dirname "$0")/mesh.mjs" "$@"

@@ -1,0 +1,2353 @@
+<!doctype html>
+<html lang="zh-CN" data-motion="on">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#030509">
+  <meta name="description" content="paseoTerm 多设备控制台。云端 Agent 群聊扇出、终端内 termBot、命令提示与自定义集合、Paseo+SSH 双通道降级、远程终端、跨机文件、服务穿透与设备监控。">
+  <title>paseoTerm · 一句指令，多机并行</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    /* ==========================================================================
+       1. DESIGN TOKENS & COSMIC OBSIDIAN PALETTE
+       ========================================================================== */
+    @property --beam-angle {
+      syntax: "<angle>";
+      initial-value: 0deg;
+      inherits: false;
+    }
+
+    :root {
+      color-scheme: dark;
+      --bg-void: #030509;
+      --bg-surface: #080c14;
+      --bg-elevated: #0d1320;
+      --bg-glass: rgba(9, 14, 24, 0.72);
+
+      --border-hairline: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --border-cyan: rgba(34, 230, 213, 0.32);
+
+      --text-primary: #f4f7fc;
+      --text-secondary: #9aa7bc;
+      --text-muted: #64748b;
+
+      --cyan: #22e6d5;
+      --mint: #7efce9;
+      --emerald: #34d399;
+      --indigo: #7c6cff;
+      --amber: #f59e0b;
+
+      --font-display: "Space Grotesk", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 22px;
+      --radius-xl: 28px;
+      --nav-h: 76px;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; background: var(--bg-void); }
+    body {
+      margin: 0;
+      background: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.68;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    ::selection { background: rgba(34, 230, 213, 0.28); color: #fff; }
+    :where(h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre) { margin: 0; }
+    :where(ul, ol) { padding: 0; list-style: none; }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; }
+    code, kbd, .mono { font-family: var(--font-mono); }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 6px; }
+    :where(section[id], article[id], main[id]) { scroll-margin-top: calc(var(--nav-h) + 28px); }
+
+    /* ==========================================================================
+       2. KINETIC BACKGROUND: 3D TELEMETRY CANVAS + AURORA + FILM GRAIN
+       ========================================================================== */
+    #bg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    .volumetric-aurora {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(960px 560px at 78% -6%, rgba(34, 230, 213, 0.085), transparent 62%),
+        radial-gradient(840px 520px at 12% 24%, rgba(124, 108, 255, 0.085), transparent 64%),
+        radial-gradient(980px 580px at 50% 106%, rgba(15, 23, 42, 0.72), transparent 70%);
+    }
+
+    .film-grain {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0.032;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    .page-shell { position: relative; z-index: 2; }
+    .container { width: min(1240px, calc(100% - 48px)); margin-inline: auto; }
+
+    .skip-link {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--cyan);
+      color: #031514;
+      font-weight: 700;
+      transform: translateY(-200%);
+      transition: transform 0.2s var(--ease-out);
+    }
+    .skip-link:focus { transform: translateY(0); }
+
+    /* ==========================================================================
+       3. FLOATING GLASS NAVIGATION PILL
+       ========================================================================== */
+    .site-header {
+      position: sticky;
+      top: 14px;
+      z-index: 60;
+      padding-inline: 16px;
+      pointer-events: none;
+    }
+
+    .nav-pill {
+      pointer-events: auto;
+      position: relative;
+      width: min(1240px, 100%);
+      margin-inline: auto;
+      height: 58px;
+      padding: 0 12px 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-radius: 16px;
+      background: rgba(7, 11, 19, 0.78);
+      border: 1px solid var(--border-hairline);
+      backdrop-filter: blur(20px) saturate(150%);
+      -webkit-backdrop-filter: blur(20px) saturate(150%);
+      box-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 18px;
+      letter-spacing: -0.03em;
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      width: 31px;
+      height: 31px;
+      display: grid;
+      place-items: center;
+      border-radius: 9px;
+      background: linear-gradient(145deg, rgba(34, 230, 213, 0.18), rgba(8, 12, 20, 0.95));
+      border: 1px solid rgba(34, 230, 213, 0.38);
+      color: var(--mint);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 0 20px rgba(34, 230, 213, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    }
+
+    .nav-links { display: flex; align-items: center; gap: 4px; }
+    .nav-links a {
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: color 0.18s, background 0.18s;
+      white-space: nowrap;
+    }
+    .nav-links a:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.05); }
+    .nav-links a.nav-accent { color: var(--mint); }
+
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+
+    .scroll-beam {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1.5px;
+      background: rgba(255, 255, 255, 0.04);
+      pointer-events: none;
+    }
+    .scroll-beam span {
+      display: block;
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, var(--cyan), var(--indigo), var(--emerald));
+      transform-origin: left;
+      transform: scaleX(0);
+    }
+
+    /* ==========================================================================
+       4. BUTTONS, MAGNETIC INTERACTIONS & BEAM BORDERS
+       ========================================================================== */
+    .btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 38px;
+      padding: 0 15px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid var(--border-hairline);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-primary);
+      transition: transform 0.2s var(--ease-out), background 0.2s, border-color 0.2s, box-shadow 0.2s;
+    }
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(180deg, #7efce9 0%, #22e6d5 100%);
+      color: #031715;
+      border-color: rgba(255, 255, 255, 0.4);
+      box-shadow: 0 10px 30px -8px rgba(34, 230, 213, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    }
+    .btn-primary:hover {
+      background: linear-gradient(180deg, #a5fff2 0%, #3ef0e0 100%);
+      border-color: rgba(255, 255, 255, 0.6);
+      box-shadow: 0 14px 38px -6px rgba(34, 230, 213, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+      padding: 0 10px;
+    }
+    .btn-ghost:hover {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: transparent;
+      color: var(--text-primary);
+      transform: none;
+    }
+
+    .btn-lg { min-height: 48px; padding: 0 22px; font-size: 14px; border-radius: 12px; }
+
+    /* Rotating Conic Luminous Beam Wrapper */
+    .beam-shell {
+      position: relative;
+      padding: 1.5px;
+      border-radius: calc(var(--radius-lg) + 1.5px);
+      background: conic-gradient(from var(--beam-angle), transparent 0deg, rgba(34, 230, 213, 0.14) 55deg, var(--cyan) 95deg, var(--indigo) 130deg, transparent 175deg, transparent 360deg);
+      box-shadow: 0 34px 90px -28px rgba(0, 0, 0, 0.95), 0 0 60px -24px rgba(34, 230, 213, 0.25);
+    }
+    [data-motion="on"] .beam-shell {
+      animation: rotate-beam 7s linear infinite;
+    }
+    @keyframes rotate-beam {
+      to { --beam-angle: 360deg; }
+    }
+
+    .beam-shell-btn {
+      display: inline-flex;
+      padding: 1.5px;
+      border-radius: 13.5px;
+      background: conic-gradient(from var(--beam-angle), rgba(34, 230, 213, 0.25), var(--mint), var(--indigo), rgba(34, 230, 213, 0.25));
+    }
+    [data-motion="on"] .beam-shell-btn { animation: rotate-beam 5s linear infinite; }
+
+    /* ==========================================================================
+       5. TYPOGRAPHY, EYEBROWS & SPOTLIGHT CARDS
+       ========================================================================== */
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(34, 230, 213, 0.26);
+      background: rgba(34, 230, 213, 0.06);
+      color: var(--mint);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+      position: relative;
+      flex-shrink: 0;
+    }
+    [data-motion="on"] .live-dot::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+      border: 1px solid var(--emerald);
+      animation: pulse-ring 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+    }
+    @keyframes pulse-ring {
+      0% { transform: scale(0.75); opacity: 0.9; }
+      100% { transform: scale(2.2); opacity: 0; }
+    }
+
+    .section {
+      padding-block: clamp(76px, 8.5vw, 128px);
+      position: relative;
+    }
+    .section-divider { border-top: 1px solid var(--border-hairline); }
+
+    .section-head {
+      max-width: 760px;
+      margin-bottom: clamp(32px, 4.2vw, 52px);
+    }
+    .section-head h2 {
+      margin-top: 16px;
+      font-family: var(--font-display);
+      font-size: clamp(32px, 4.3vw, 54px);
+      font-weight: 700;
+      line-height: 1.12;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+    .section-head p:not(.eyebrow) {
+      margin-top: 14px;
+      font-size: clamp(15px, 1.35vw, 17px);
+      color: var(--text-secondary);
+      line-height: 1.75;
+    }
+
+    /* Mouse-Tracking Spotlight Glass Card */
+    .spotlight-card {
+      position: relative;
+      border-radius: var(--radius-lg);
+      background: linear-gradient(180deg, rgba(13, 19, 32, 0.84) 0%, rgba(7, 11, 19, 0.94) 100%);
+      border: 1px solid var(--border-hairline);
+      box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      --mx: 50%;
+      --my: 50%;
+      transition: border-color 0.25s ease, transform 0.28s var(--ease-out);
+      will-change: transform;
+    }
+    .spotlight-card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: radial-gradient(420px circle at var(--mx) var(--my), rgba(34, 230, 213, 0.13), transparent 56%);
+      opacity: 0;
+      transition: opacity 0.3s ease;
+      z-index: 1;
+    }
+    .spotlight-card:hover { border-color: rgba(34, 230, 213, 0.24); }
+    .spotlight-card:hover::before { opacity: 1; }
+    .spotlight-card::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 10%;
+      right: 10%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+      pointer-events: none;
+      z-index: 2;
+    }
+    .spotlight-card > * { position: relative; z-index: 2; }
+
+    /* ==========================================================================
+       6. PRECISION CINEMA WINDOW & HONEST STANDBY PLATE (ZERO FAKE UI)
+       ========================================================================== */
+    .cinema-window {
+      position: relative;
+      border-radius: var(--radius-lg);
+      background: #05080f;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 32px 84px -26px rgba(0, 0, 0, 0.94), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+      transition: transform 0.3s var(--ease-out), border-color 0.25s;
+      will-change: transform;
+    }
+    .beam-shell > .cinema-window { border-color: transparent; box-shadow: none; }
+
+    .cinema-chrome {
+      height: 38px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: linear-gradient(180deg, #111827 0%, #0a0f1a 100%);
+      border-bottom: 1px solid var(--border-hairline);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .chrome-dots { display: flex; align-items: center; gap: 6px; }
+    .chrome-dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.15); }
+    .chrome-dots i:nth-child(1) { background: rgba(244, 63, 94, 0.62); }
+    .chrome-dots i:nth-child(2) { background: rgba(245, 158, 11, 0.62); }
+    .chrome-dots i:nth-child(3) { background: rgba(52, 211, 153, 0.62); }
+    .chrome-title { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chrome-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--mint);
+      font-size: 10.5px;
+      white-space: nowrap;
+    }
+
+    .cinema-stage {
+      position: relative;
+      width: 100%;
+      background: #04070d;
+      overflow: hidden;
+    }
+
+    .recording, .platform-shot {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #04070d;
+    }
+    .recording { aspect-ratio: 16 / 9; object-fit: contain; }
+    #service-hello-world .recording { aspect-ratio: 8 / 5; }
+    .portrait { aspect-ratio: 390 / 760; object-fit: cover; }
+
+    /* Subtle hover-only Play/Pause & Fullscreen overlay when real video is active */
+    .cinema-controls {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      z-index: 6;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .cinema-stage:hover .cinema-controls,
+    .cinema-stage:focus-within .cinema-controls { opacity: 1; transform: translateY(0); }
+    .cinema-stage.is-standby .cinema-controls { display: none; }
+
+    .ctrl-btn {
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(5, 8, 15, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(10px);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .ctrl-btn:hover { background: rgba(34, 230, 213, 0.18); border-color: var(--border-cyan); }
+
+    /* Honest Obsidian Cinema Standby Plate (ONLY shown if relative media fails to load) */
+    .cinema-standby {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 24px;
+      text-align: center;
+      background:
+        radial-gradient(circle at 50% 42%, rgba(34, 230, 213, 0.08), transparent 62%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0 1px, transparent 1px 28px),
+        #050810;
+    }
+    .cinema-stage.is-standby .cinema-standby { display: flex; }
+
+    .standby-reel {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: rgba(34, 230, 213, 0.08);
+      border: 1px solid rgba(34, 230, 213, 0.28);
+      color: var(--cyan);
+      box-shadow: 0 0 24px rgba(34, 230, 213, 0.16);
+    }
+    [data-motion="on"] .standby-reel svg { animation: reel-pulse 2.6s ease-in-out infinite; }
+    @keyframes reel-pulse {
+      0%, 100% { opacity: 0.7; transform: scale(0.96); }
+      50% { opacity: 1; transform: scale(1.06); }
+    }
+    .standby-path {
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-hairline);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--mint);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .standby-note {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .cinema-caption {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border-hairline);
+      background: rgba(7, 11, 19, 0.92);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    /* Sculpted Titanium Phone Bezel */
+    .phone-bezel {
+      width: min(100%, 316px);
+      margin-inline: auto;
+      padding: 10px;
+      border-radius: 36px;
+      background: linear-gradient(145deg, #2a3447 0%, #0d131f 48%, #1e2738 100%);
+      box-shadow:
+        0 34px 74px -18px rgba(0, 0, 0, 0.94),
+        inset 0 1px 1px rgba(255, 255, 255, 0.28),
+        0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    .phone-screen {
+      border-radius: 27px;
+      overflow: hidden;
+      background: #04070d;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .phone-island {
+      width: 88px;
+      height: 20px;
+      margin: 8px auto;
+      border-radius: 999px;
+      background: #000;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* ==========================================================================
+       7. HERO SECTION + TELEMETRY SPEC BAR + INFINITE MARQUEE
+       ========================================================================== */
+    .hero {
+      padding-top: clamp(44px, 6vw, 84px);
+      padding-bottom: clamp(44px, 5vw, 68px);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.24fr);
+      align-items: center;
+      gap: clamp(28px, 4vw, 56px);
+    }
+
+    .hero h1 {
+      margin-top: 22px;
+      font-family: var(--font-display);
+      font-size: clamp(46px, 5.7vw, 80px);
+      font-weight: 700;
+      line-height: 1.04;
+      letter-spacing: -0.04em;
+    }
+
+    .hero h1 .liquid-cyan {
+      display: block;
+      background: linear-gradient(108deg, #ffffff 8%, #7efce9 38%, #22e6d5 62%, #7c6cff 92%, #ffffff 100%);
+      background-size: 220% auto;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      filter: drop-shadow(0 0 30px rgba(34, 230, 213, 0.25));
+    }
+    [data-motion="on"] .hero h1 .liquid-cyan { animation: liquid-flow 7.5s linear infinite; }
+    @keyframes liquid-flow { to { background-position: 220% center; } }
+
+    .hero-copy {
+      margin-top: 20px;
+      max-width: 34ch;
+      font-size: clamp(16px, 1.45vw, 18.5px);
+      color: var(--text-secondary);
+      line-height: 1.75;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 28px;
+    }
+
+    .capture-tag {
+      margin-top: 18px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    /* 4-Cell Telemetry Spec Bar */
+    .telemetry-bar {
+      margin-top: clamp(36px, 4.5vw, 56px);
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .telemetry-cell {
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .telemetry-val {
+      font-family: var(--font-display);
+      font-size: clamp(28px, 3vw, 38px);
+      font-weight: 700;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      background: linear-gradient(180deg, #ffffff 0%, #7efce9 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .telemetry-label { font-size: 13px; color: var(--text-secondary); }
+
+    /* Infinite Capability Marquee Ribbon */
+    .marquee-wrap {
+      margin-top: clamp(32px, 4vw, 48px);
+      border-block: 1px solid var(--border-hairline);
+      background: rgba(8, 12, 20, 0.65);
+      overflow: hidden;
+      mask-image: linear-gradient(90deg, transparent, black 8%, black 92%, transparent);
+    }
+    .marquee-track {
+      display: flex;
+      width: max-content;
+      gap: 36px;
+      padding-block: 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      letter-spacing: 0.04em;
+    }
+    [data-motion="on"] .marquee-track { animation: marquee-scroll 34s linear infinite; }
+    .marquee-wrap:hover .marquee-track { animation-play-state: paused; }
+    @keyframes marquee-scroll {
+      from { transform: translateX(0); }
+      to { transform: translateX(-50%); }
+    }
+    .marquee-item { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+    .marquee-item::before {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 8px var(--cyan);
+    }
+
+    /* ==========================================================================
+       8. FAN-OUT WORKFLOW STRIP (#fanout) & DUAL-SCREEN (#dual)
+       ========================================================================== */
+    .workflow-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .workflow-card {
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wf-idx { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; color: var(--cyan); }
+    .workflow-card h3 { font-size: 16px; font-weight: 700; }
+    .workflow-card p { font-size: 13.5px; color: var(--text-secondary); }
+
+    .fanout-mobile { display: none; }
+
+    .dual-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 18px;
+    }
+    .spec-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-hairline);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .dual-stage {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(250px, 0.65fr);
+      align-items: center;
+      gap: clamp(22px, 3.8vw, 48px);
+    }
+    .dual-stage::before {
+      content: "";
+      position: absolute;
+      inset: -10% 8%;
+      background: radial-gradient(ellipse at 50% 50%, rgba(34, 230, 213, 0.1), rgba(124, 108, 255, 0.06) 45%, transparent 72%);
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    /* ==========================================================================
+       9. WORKBENCH DOCK & 9 EDITORIAL SHOWCASE SCENES (#workbench)
+       ========================================================================== */
+    .workbench-dock {
+      position: sticky;
+      top: 82px;
+      z-index: 40;
+      margin-bottom: 18px;
+      padding: 6px;
+      border-radius: 14px;
+      background: rgba(8, 12, 20, 0.84);
+      border: 1px solid var(--border-hairline);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.85);
+      overflow: hidden;
+    }
+    .dock-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .dock-links::-webkit-scrollbar { display: none; }
+    .dock-links a {
+      flex: 1 0 auto;
+      padding: 8px 12px;
+      border-radius: 9px;
+      text-align: center;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      transition: color 0.18s, background 0.18s;
+    }
+    .dock-links a:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.05); }
+    .dock-links a[aria-current="location"] {
+      color: var(--mint);
+      background: rgba(34, 230, 213, 0.14);
+      box-shadow: inset 0 0 0 1px rgba(34, 230, 213, 0.32);
+    }
+    .dock-progress {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 0;
+      height: 1.5px;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .dock-progress span {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, var(--cyan), var(--indigo));
+      transform-origin: left;
+      transform: scaleX(0);
+    }
+
+    .scene {
+      display: grid;
+      grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.44fr);
+      align-items: center;
+      gap: clamp(24px, 4.5vw, 56px);
+      padding-block: clamp(48px, 6vw, 80px);
+      scroll-margin-top: 144px;
+    }
+    .scene + .scene { border-top: 1px solid var(--border-hairline); }
+    .scene.reverse { grid-template-columns: minmax(0, 1.44fr) minmax(0, 0.86fr); }
+    .scene.reverse > .spec-card { grid-column: 2; grid-row: 1; }
+    .scene.reverse > .cinema-window { grid-column: 1; grid-row: 1; }
+
+    .spec-card {
+      padding: clamp(22px, 2.8vw, 30px);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .spec-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .spec-num { color: var(--text-muted); }
+    .spec-cat {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(34, 230, 213, 0.1);
+      border: 1px solid rgba(34, 230, 213, 0.26);
+      color: var(--mint);
+      font-weight: 600;
+    }
+    .spec-card h2 {
+      font-family: var(--font-display);
+      font-size: clamp(24px, 2.6vw, 34px);
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+    }
+    .spec-card > p { font-size: 14.5px; color: var(--text-secondary); line-height: 1.7; }
+
+    .spec-list {
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-hairline);
+    }
+    .spec-list li {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .spec-list li::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 2px;
+      background: var(--cyan);
+      box-shadow: 0 0 8px var(--cyan);
+      flex-shrink: 0;
+    }
+
+    /* ==========================================================================
+       10. FLAGSHIP SPOTLIGHT: TERMBOT (#termbot) & COMMAND HINTS (#hints)
+       ========================================================================== */
+    .flagship-arena {
+      background:
+        radial-gradient(920px 520px at 50% 10%, rgba(34, 230, 213, 0.1), transparent 65%),
+        radial-gradient(760px 480px at 84% 70%, rgba(124, 108, 255, 0.08), transparent 65%);
+    }
+
+    .bento-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .bento-card {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .bento-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: rgba(34, 230, 213, 0.09);
+      border: 1px solid rgba(34, 230, 213, 0.25);
+      color: var(--mint);
+    }
+    .bento-card h3 { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; }
+    .bento-card p { font-size: 13.5px; color: var(--text-secondary); line-height: 1.62; }
+
+    .mode-spectrum {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 6px;
+    }
+    .mode-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-hairline);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+    .mode-tag i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+    .stat-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 20px;
+    }
+    .stat-chip {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: rgba(13, 19, 32, 0.8);
+      border: 1px solid var(--border-hairline);
+    }
+    .stat-chip strong { font-family: var(--font-display); font-size: 20px; color: var(--mint); }
+    .stat-chip span { font-size: 12.5px; color: var(--text-secondary); }
+
+    /* ==========================================================================
+       11. DUAL-CHANNEL MATRIX (#dual-channel), SECURITY (#security), ARCH (#architecture)
+       ========================================================================== */
+    .led-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .led-dual { background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.36); color: var(--emerald); }
+    .led-paseo { background: rgba(34, 230, 213, 0.12); border: 1px solid rgba(34, 230, 213, 0.34); color: var(--mint); }
+    .led-ssh { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.36); color: var(--amber); }
+    .led-edit { background: rgba(124, 108, 255, 0.14); border: 1px solid rgba(124, 108, 255, 0.38); color: #a79cff; }
+
+    .security-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(270px, 340px);
+      align-items: center;
+      gap: clamp(28px, 6vw, 84px);
+    }
+    .gov-cards {
+      margin-top: 26px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .gov-card {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .gov-card strong { font-size: 14px; color: var(--text-primary); }
+    .gov-card span { font-size: 12.5px; color: var(--text-secondary); }
+
+    .security-glow {
+      position: relative;
+    }
+    .security-glow::before {
+      content: "";
+      position: absolute;
+      inset: -12%;
+      background: radial-gradient(circle at 50% 50%, rgba(52, 211, 153, 0.16), transparent 66%);
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    /* Architecture Laser-Conduit Topology */
+    .arch-flow {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 28px;
+      position: relative;
+    }
+    .arch-node {
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow: visible;
+    }
+    .arch-conduit {
+      position: absolute;
+      top: 50%;
+      left: calc(100% + 1px);
+      width: 28px;
+      height: 2px;
+      background: rgba(34, 230, 213, 0.24);
+      z-index: 4;
+    }
+    .arch-conduit::after {
+      content: "";
+      position: absolute;
+      top: -2px;
+      left: 0;
+      width: 9px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--mint);
+      box-shadow: 0 0 12px var(--cyan);
+    }
+    [data-motion="on"] .arch-conduit::after { animation: conduit-x 1.65s linear infinite; }
+    [data-motion="on"] .arch-node:nth-child(2) .arch-conduit::after { animation-delay: 0.35s; }
+    [data-motion="on"] .arch-node:nth-child(3) .arch-conduit::after { animation-delay: 0.7s; }
+    @keyframes conduit-x {
+      0% { transform: translateX(0); opacity: 0; }
+      22%, 78% { opacity: 1; }
+      100% { transform: translateX(19px); opacity: 0; }
+    }
+
+    /* ==========================================================================
+       12. 3-STEP ONBOARDING (#start), FAQ (#faq) & FOOTER
+       ========================================================================== */
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .step-card {
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 176px;
+    }
+    .step-bg-num {
+      position: absolute;
+      right: 18px;
+      top: 8px;
+      font-family: var(--font-display);
+      font-size: 64px;
+      font-weight: 700;
+      line-height: 1;
+      color: rgba(255, 255, 255, 0.04);
+      pointer-events: none;
+      user-select: none;
+    }
+    .step-tag { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--cyan); }
+    .step-card h3 { font-size: 18px; font-weight: 700; }
+    .step-card p { font-size: 14px; color: var(--text-secondary); }
+
+    .cta-banner {
+      margin-top: 24px;
+      padding: clamp(22px, 3vw, 32px);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .faq-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+      gap: clamp(24px, 5vw, 68px);
+      align-items: start;
+    }
+    .faq-sticky { position: sticky; top: 112px; }
+    .faq-list { border-top: 1px solid var(--border-hairline); }
+    .faq-item { border-bottom: 1px solid var(--border-hairline); }
+    .faq-item summary {
+      padding: 18px 4px;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      font-size: 15.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .faq-item summary::-webkit-details-marker { display: none; }
+    .faq-q-wrap { display: flex; align-items: baseline; gap: 12px; }
+    .faq-idx { font-family: var(--font-mono); font-size: 11.5px; color: var(--cyan); }
+    .faq-plus {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      color: var(--mint);
+      transition: transform 0.24s var(--ease-out);
+      flex-shrink: 0;
+    }
+    .faq-item[open] .faq-plus { transform: rotate(45deg); }
+    .faq-item p {
+      padding: 0 24px 18px 38px;
+      font-size: 14px;
+      color: var(--text-secondary);
+      line-height: 1.72;
+    }
+
+    .site-footer {
+      border-top: 1px solid var(--border-hairline);
+      padding-block: 34px;
+      background: rgba(5, 8, 15, 0.86);
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    /* ==========================================================================
+       13. CINEMATIC BLUR-TO-SHARP SCROLL REVEAL & RESPONSIVE BREAKPOINTS
+       ========================================================================== */
+    [data-motion="on"] [data-reveal] {
+      opacity: 0;
+      filter: blur(10px);
+      transform: translateY(24px);
+      transition: opacity 0.72s var(--ease-out), filter 0.72s var(--ease-out), transform 0.72s var(--ease-out);
+      transition-delay: var(--delay, 0ms);
+    }
+    [data-motion="on"] [data-reveal].is-visible {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0);
+    }
+
+    @media (max-width: 1024px) {
+      .hero-grid, .dual-stage, .scene, .scene.reverse { grid-template-columns: minmax(0, 1fr); }
+      .scene.reverse > .spec-card, .scene.reverse > .cinema-window { grid-column: auto; grid-row: auto; }
+      .bento-4, .arch-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .arch-node:nth-child(2) .arch-conduit { display: none; }
+      .telemetry-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 780px) {
+      .container { width: calc(100% - 32px); }
+      .nav-links { display: none; }
+      .workflow-strip, .steps-grid, .gov-cards, .security-grid, .faq-grid { grid-template-columns: minmax(0, 1fr); }
+      .faq-sticky { position: static; }
+    }
+
+    @media (max-width: 540px) {
+      .bento-4, .arch-flow { grid-template-columns: minmax(0, 1fr); }
+      .arch-conduit { display: none; }
+      .fanout-desktop { display: none; }
+      .fanout-mobile { display: block; }
+      .hero h1 { font-size: clamp(40px, 11vw, 54px); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body id="top">
+  <!-- Full-Viewport 60fps 3D Telemetry Canvas + Volumetric Aurora + Film Grain -->
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <div class="volumetric-aurora" aria-hidden="true"></div>
+  <div class="film-grain" aria-hidden="true"></div>
+
+  <a class="skip-link" href="#main">跳到内容</a>
+
+  <div class="page-shell">
+    <!-- Floating Glass Navigation Pill -->
+    <header class="site-header">
+      <div class="nav-pill">
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">&gt;_</span>
+          <span>paseoTerm</span>
+        </a>
+
+        <nav class="nav-links" aria-label="页面导航">
+          <a href="#fanout">群聊扇出</a>
+          <a href="#dual">双端同步</a>
+          <a href="#workbench">工作台</a>
+          <a href="#termbot" class="nav-accent">termBot</a>
+          <a href="#hints">命令提示</a>
+          <a href="#architecture">架构</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button class="btn btn-ghost motion-toggle" type="button" aria-pressed="false">暂停动效</button>
+          <a class="btn btn-primary" href="/">进入控制台 <span aria-hidden="true">↗</span></a>
+        </div>
+
+        <div class="scroll-beam" aria-hidden="true"><span id="scroll-progress"></span></div>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <!-- ====================================================================
+           1. HERO SECTION
+           ==================================================================== -->
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="container">
+          <div class="hero-grid">
+            <div data-reveal>
+              <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>CLOUD AGENT · MULTI-HOST CONSOLE</p>
+              <h1 id="hero-title">
+                一句指令，
+                <span class="liquid-cyan">多机并行。</span>
+              </h1>
+              <p class="hero-copy">在群聊里统一调度全部设备。终端、跨机文件、服务穿透与设备监控，收束于同一座云端控制台。</p>
+
+              <div class="hero-actions">
+                <span class="beam-shell-btn">
+                  <a class="btn btn-primary btn-lg magnetic" href="#fanout">观看群聊演示 <span aria-hidden="true">↓</span></a>
+                </span>
+                <a class="btn btn-lg magnetic" href="/">进入控制台 <span aria-hidden="true">↗</span></a>
+              </div>
+
+              <p class="capture-tag">
+                <span class="live-dot" aria-hidden="true"></span>
+                真实平台实录 · 演示环境数据
+              </p>
+            </div>
+
+            <!-- Hero Beam-Border Cinema Frame (Real Video) -->
+            <div class="beam-shell" data-reveal style="--delay: 90ms">
+              <figure class="cinema-window" data-tilt>
+                <div class="cinema-chrome">
+                  <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                  <span class="chrome-title">DESKTOP // 群聊扇出控制台</span>
+                  <span class="chrome-tag"><span class="live-dot" aria-hidden="true"></span>LIVE CAPTURE</span>
+                </div>
+                <div class="cinema-stage">
+                  <video class="recording" aria-label="桌面群聊：我发指令，云端汇总三台设备读数" autoplay muted loop playsinline preload="none" data-src="/promo/real/chat-desktop.mp4" poster="/promo/real/chat-desktop.png"></video>
+                </div>
+                <figcaption class="cinema-caption">
+                  <span>桌面控制台 / 群聊</span>
+                  <span>16:9 实录</span>
+                </figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 4-Cell Telemetry Spec Bar -->
+          <dl class="telemetry-bar" aria-label="核心规格指标" data-reveal style="--delay: 140ms">
+            <div class="spotlight-card telemetry-cell">
+              <dd class="telemetry-val"><span data-count="1" data-pad="2">01</span></dd>
+              <dt class="telemetry-label">云端 Agent 统一调度</dt>
+            </div>
+            <div class="spotlight-card telemetry-cell">
+              <dd class="telemetry-val"><span data-count="3" data-pad="2">03</span></dd>
+              <dt class="telemetry-label">在线示例节点并行</dt>
+            </div>
+            <div class="spotlight-card telemetry-cell">
+              <dd class="telemetry-val"><span data-count="750" data-pad="0">750</span>+</dd>
+              <dt class="telemetry-label">内置命令 · 5 万+ 参数提示</dt>
+            </div>
+            <div class="spotlight-card telemetry-cell">
+              <dd class="telemetry-val">2x</dd>
+              <dt class="telemetry-label">Paseo + SSH 双通道降级</dt>
+            </div>
+          </dl>
+        </div>
+
+        <!-- Infinite Capability Marquee Ribbon -->
+        <div class="marquee-wrap" aria-hidden="true">
+          <div class="marquee-track">
+            <span class="marquee-item">群聊扇出并行执行</span>
+            <span class="marquee-item">termBot 终端伴随助手</span>
+            <span class="marquee-item">750+ 命令参数提示</span>
+            <span class="marquee-item">Paseo + SSH 双通道自动降级</span>
+            <span class="marquee-item">跨机文件复制预览</span>
+            <span class="marquee-item">服务子域一键穿透</span>
+            <span class="marquee-item">高危命令人工审批</span>
+            <span class="marquee-item">群聊扇出并行执行</span>
+            <span class="marquee-item">termBot 终端伴随助手</span>
+            <span class="marquee-item">750+ 命令参数提示</span>
+            <span class="marquee-item">Paseo + SSH 双通道自动降级</span>
+            <span class="marquee-item">跨机文件复制预览</span>
+            <span class="marquee-item">服务子域一键穿透</span>
+            <span class="marquee-item">高危命令人工审批</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           2. GROUP CHAT FAN-OUT (#fanout)
+           ==================================================================== -->
+      <section class="section" id="fanout" aria-labelledby="fanout-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">群聊扇出</p>
+            <h2 id="fanout-title">一次发送，三台同时开工</h2>
+            <p>群聊里只有你和云端。@ 三台设备发一句，云端拆解分发、逐台执行，再把磁盘内存汇总成一张表回你。</p>
+          </header>
+
+          <!-- 3-Stage Workflow Spec Strip -->
+          <ol class="workflow-strip" aria-label="群聊扇出流程">
+            <li class="spotlight-card workflow-card" data-reveal>
+              <span class="wf-idx">01 // @多机发令</span>
+              <h3>一句话锁定目标集群</h3>
+              <p>群聊仅你与云端，一句同时 @ 三台设备，无需逐台切窗口。</p>
+            </li>
+            <li class="spotlight-card workflow-card" data-reveal style="--delay: 70ms">
+              <span class="wf-idx">02 // 云端拆解扇出</span>
+              <h3>Agent 自动编排并发</h3>
+              <p>云端自动拆解指令、分发至各在线节点并逐台并发执行。</p>
+            </li>
+            <li class="spotlight-card workflow-card" data-reveal style="--delay: 140ms">
+              <span class="wf-idx">03 // 结构化汇总回传</span>
+              <h3>磁盘内存成表直出</h3>
+              <p>多机读数自动对齐整理为一张结构化汇总表，一眼看清异常。</p>
+            </li>
+          </ol>
+
+          <!-- Desktop Cinema Frame -->
+          <figure class="cinema-window fanout-desktop" data-reveal data-tilt>
+            <div class="cinema-chrome">
+              <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="chrome-title">FAN-OUT // 桌面群聊并行调度</span>
+              <span class="chrome-tag">REAL RECORDING</span>
+            </div>
+            <div class="cinema-stage">
+              <video class="recording" aria-label="桌面群聊：我发指令，云端汇总三台设备读数" autoplay muted loop playsinline preload="none" data-src="/promo/real/chat-desktop.mp4" poster="/promo/real/chat-desktop.png"></video>
+            </div>
+            <figcaption class="cinema-caption">
+              <span>真实平台界面录制 / 桌面群聊（演示数据）</span>
+              <span>/promo/real/chat-desktop.mp4</span>
+            </figcaption>
+          </figure>
+
+          <!-- Mobile Portrait Titanium Frame -->
+          <div class="phone-bezel fanout-mobile" data-reveal>
+            <div class="phone-screen">
+              <div class="phone-island" aria-hidden="true"></div>
+              <div class="cinema-stage">
+                <video class="recording portrait" aria-label="移动群聊：我与云端两方对话" autoplay muted loop playsinline preload="none" data-src="/promo/real/chat-mobile.mp4" poster="/promo/real/chat-mobile.png"></video>
+              </div>
+              <div class="cinema-caption" style="justify-content:center;">真实平台界面录制 / 移动群聊（演示数据）</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           3. DUAL-SCREEN SYNC (#dual)
+           ==================================================================== -->
+      <section class="section section-divider" id="dual" aria-labelledby="dual-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">桌面与移动</p>
+            <h2 id="dual-title">换块屏幕，任务继续</h2>
+            <p>同一条巡检指令，在桌面和手机上都能发送，云端的汇总同步可见。</p>
+            <div class="dual-pills">
+              <span class="spec-pill">同一条巡检指令</span>
+              <span class="spec-pill">桌面与移动无缝接力</span>
+              <span class="spec-pill">云端汇总实时同步</span>
+            </div>
+          </header>
+
+          <div class="dual-stage">
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">DESKTOP BROWSER</span>
+                <span class="chrome-tag">SYNCED</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="桌面群聊：我发指令，云端汇总三台设备读数" autoplay muted loop playsinline preload="none" data-src="/promo/real/chat-desktop.mp4" poster="/promo/real/chat-desktop.png"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>桌面浏览器</span><span>实时同步</span></figcaption>
+            </figure>
+
+            <figure class="phone-bezel" data-reveal style="--delay: 110ms">
+              <div class="phone-screen">
+                <div class="phone-island" aria-hidden="true"></div>
+                <div class="cinema-stage">
+                  <video class="recording portrait" aria-label="移动群聊：我与云端两方对话" autoplay muted loop playsinline preload="none" data-src="/promo/real/chat-mobile.mp4" poster="/promo/real/chat-mobile.png"></video>
+                </div>
+                <figcaption class="cinema-caption" style="justify-content:center;">移动浏览器</figcaption>
+              </div>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           4. WORKBENCH 9 SCENES (#workbench)
+           ==================================================================== -->
+      <section class="section section-divider" id="workbench" aria-label="工作台录制演示">
+        <div class="container">
+          <!-- Floating Sticky Glass Command Dock -->
+          <nav class="workbench-dock" aria-label="工作台演示导航">
+            <div class="dock-links">
+              <a href="#terminal" aria-current="location">终端</a>
+              <a href="#termbot">termBot</a>
+              <a href="#hints">命令提示</a>
+              <a href="#files">文件</a>
+              <a href="#services">服务</a>
+              <a href="#monitor">监控</a>
+              <a href="#runs">运行记录</a>
+              <a href="#cron">定时任务</a>
+              <a href="#agent-settings">Agent</a>
+            </div>
+            <div class="dock-progress" aria-hidden="true"><span id="dock-progress-bar"></span></div>
+          </nav>
+
+          <!-- 01 / 09 #terminal -->
+          <article class="scene" id="terminal" aria-labelledby="terminal-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">01 / 09</span><span class="spec-cat">远程终端</span></div>
+              <h2 id="terminal-title">在浏览器里打开终端</h2>
+              <p>选择设备、打开会话、输入 <code>df -h</code>。常用快捷键就在会话下方。</p>
+              <ul class="spec-list">
+                <li>零客户端安装，浏览器直连多机会话</li>
+                <li>会话底部常驻高频快捷键条</li>
+                <li>输入 <code>df -h</code> 等运维命令即时响应</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">WORKBENCH // 远程终端</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="打开远程终端并输入查看磁盘命令" autoplay muted loop playsinline preload="none" data-src="/promo/real/terminal.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>控制台 / 终端与快捷项</span><span>terminal.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 02 / 09 #files -->
+          <article class="scene reverse" id="files" aria-labelledby="files-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">02 / 09</span><span class="spec-cat">跨机文件</span></div>
+              <h2 id="files-title">浏览目录，就地预览</h2>
+              <p>沿设备目录找到巡检报告，选中文件后直接预览 JSON 内容。</p>
+              <ul class="spec-list">
+                <li>直观目录树快速定位巡检报告</li>
+                <li>选中即开，就地预览完整 JSON 结构</li>
+                <li>无需下载到本地即可核验配置与输出</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">WORKBENCH // 跨机文件预览</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="浏览示例目录并预览巡检报告" autoplay muted loop playsinline preload="none" data-src="/promo/real/files.mp4" poster="/promo/real/desktop-files.jpg"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>控制台 / 文件预览</span><span>files.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 03 / 09 #file-transfer -->
+          <article class="scene" id="file-transfer" aria-labelledby="file-transfer-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">03 / 09</span><span class="spec-cat">跨机文件</span></div>
+              <h2 id="file-transfer-title">在两台设备间复制文件</h2>
+              <p>选中报告并复制，切换到目标设备后粘贴。在「传输与操作」中查看进度，完成后可在目标目录看到文件。</p>
+              <ul class="spec-list">
+                <li>跨设备复制 / 粘贴，像操作本地文件夹一样自然</li>
+                <li>「传输与操作」面板实时追踪进度与状态</li>
+                <li>传输完成后目标目录立即可见</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">WORKBENCH // 跨设备文件传输</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="选中文件并跨设备复制粘贴，查看传输进度与完成状态" autoplay muted loop playsinline preload="none" data-src="/promo/real/file-transfer.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>真实平台界面录制 / 跨设备复制</span><span>file-transfer.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 04 / 09 #services -->
+          <article class="scene reverse" id="services" aria-labelledby="services-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">04 / 09</span><span class="spec-cat">服务穿透</span></div>
+              <h2 id="services-title">从端口找到访问入口</h2>
+              <p>查看探测到的端口与服务可见性，在菜单中选择路径或复制子域链接。</p>
+              <ul class="spec-list">
+                <li>自动探测设备活跃端口与服务清单</li>
+                <li>清晰掌控每个服务的访问可见性</li>
+                <li>菜单内一键选择路径或复制子域链接</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">WORKBENCH // 端口与服务清单</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="浏览服务列表并打开服务操作菜单" autoplay muted loop playsinline preload="none" data-src="/promo/real/services.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>控制台 / 端口清单</span><span>services.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 05 / 09 #service-hello-world (8/5 aspect ratio preserved!) -->
+          <article class="scene" id="service-hello-world" aria-labelledby="service-hello-world-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">05 / 09</span><span class="spec-cat">服务穿透</span></div>
+              <h2 id="service-hello-world-title">在新标签页打开设备服务</h2>
+              <p>在 <code>@muse</code> 的 <code>hello-world</code> 服务上点击「打开」，浏览器通过服务子域显示 Hello World。</p>
+              <ul class="spec-list">
+                <li>为 <code>@muse</code> 的 <code>hello-world</code> 自动分配服务子域</li>
+                <li>点击「打开」即可在新标签页直达内网服务</li>
+                <li>基于 Paseo 隧道安全穿透，免手动配反代</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">TUNNEL // @muse hello-world 子域</span>
+                <span class="chrome-tag">8:5</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="打开 @muse 的 hello-world 服务，在新标签页查看子域地址和页面" autoplay muted loop playsinline preload="none" data-src="/promo/real/service-hello-world.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>真实平台界面录制 / 服务子域</span><span>service-hello-world.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 06 / 09 #monitor -->
+          <article class="scene reverse" id="monitor" aria-labelledby="monitor-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">06 / 09</span><span class="spec-cat">设备监控</span></div>
+              <h2 id="monitor-title">趋势与阈值，一屏看清</h2>
+              <p>刷新采样，查看 CPU、内存与磁盘趋势，再打开设置检查采样间隔和预警阈值。</p>
+              <ul class="spec-list">
+                <li>CPU、内存与磁盘使用率趋势实时可视化</li>
+                <li>支持手动刷新采样与周期配置</li>
+                <li>自定义预警阈值，异常波动提前察觉</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">WORKBENCH // 设备监控遥测</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="刷新设备监控并打开采样与预警设置" autoplay muted loop playsinline preload="none" data-src="/promo/real/monitor.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>控制台 / 设备监控</span><span>monitor.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 07 / 09 #runs -->
+          <article class="scene" id="runs" aria-labelledby="runs-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">07 / 09</span><span class="spec-cat">运行记录</span></div>
+              <h2 id="runs-title">回看 Agent 的每一步</h2>
+              <p>打开一条运行详情，展开工具调用，滚动查看参数、返回结果和后续步骤。</p>
+              <ul class="spec-list">
+                <li>完整保留每次 Agent 调度的执行轨迹</li>
+                <li>逐层展开工具调用入参与返回结果</li>
+                <li>每一步操作透明可审计、可追溯</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">AUDIT // Agent 运行详情回放</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="打开运行详情，展开工具调用并滚动查看步骤和结果" autoplay muted loop playsinline preload="none" data-src="/promo/real/runs.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>真实平台界面录制 / 运行详情</span><span>runs.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 08 / 09 #cron -->
+          <article class="scene reverse" id="cron" aria-labelledby="cron-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">08 / 09</span><span class="spec-cat">定时任务</span></div>
+              <h2 id="cron-title">按计划运行巡检</h2>
+              <p>为任务填写名称、指令和 <code>cron</code> 表达式，预览执行时间。保存后可在任务列表中找到它。</p>
+              <ul class="spec-list">
+                <li>标准 <code>cron</code> 表达式灵活编排巡检周期</li>
+                <li>保存前自动预览后续触发时间点</li>
+                <li>任务列表统一管理启停与执行状态</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">SCHEDULER // 新建定时巡检</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="填写任务名称、指令和 cron 表达式，保存并检查任务列表" autoplay muted loop playsinline preload="none" data-src="/promo/real/cron.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>真实平台界面录制 / 新建定时任务</span><span>cron.mp4</span></figcaption>
+            </figure>
+          </article>
+
+          <!-- 09 / 09 #agent-settings -->
+          <article class="scene" id="agent-settings" aria-labelledby="agent-settings-title">
+            <div class="spotlight-card spec-card" data-reveal>
+              <div class="spec-meta"><span class="spec-num">09 / 09</span><span class="spec-cat">Agent 设置</span></div>
+              <h2 id="agent-settings-title">切换 Agent 当前模型</h2>
+              <p>在「端点与模型」中选择模型。保存成功后即可看到生效模型。</p>
+              <ul class="spec-list">
+                <li>兼容端点与模型集中配置管理</li>
+                <li>按任务复杂度随时切换当前生效模型</li>
+                <li>保存即刻生效，清晰反馈当前模型状态</li>
+              </ul>
+            </div>
+            <figure class="cinema-window" data-reveal data-tilt>
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">SETTINGS // 端点与模型切换</span>
+                <span class="chrome-tag">16:9</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="在 Agent 设置中切换模型并查看保存成功提示" autoplay muted loop playsinline preload="none" data-src="/promo/real/agent-settings.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption"><span>真实平台界面录制 / Agent 模型</span><span>agent-settings.mp4</span></figcaption>
+            </figure>
+          </article>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           5. FLAGSHIP SPOTLIGHT: TERMBOT (#termbot)
+           ==================================================================== -->
+      <section class="section section-divider flagship-arena" id="termbot" aria-labelledby="termbot-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>FLAGSHIP // 终端伴随 AI</p>
+            <h2 id="termbot-title">终端里，住着一位专属助手</h2>
+            <p>全屏终端侧边唤起 termBot：只向当前终端输入、只读取当前会话输出，严格隔离其他设备与会话。每一步操作尽在眼前，随时无缝接管。</p>
+          </header>
+
+          <!-- 4 Ultra-Crisp Bento Spec Cards -->
+          <ol class="bento-4" aria-label="termBot 工作方式">
+            <li class="spotlight-card bento-card" data-reveal data-tilt>
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/></svg>
+              </span>
+              <h3>四种权限接管模式</h3>
+              <p>从只读规划到全权直打，按排障风险自由切换接管颗粒度。</p>
+              <div class="mode-spectrum">
+                <span class="mode-tag"><i style="background:#38bdf8"></i>规划只读</span>
+                <span class="mode-tag"><i style="background:#34d399"></i>询问确认</span>
+                <span class="mode-tag"><i style="background:#22e6d5"></i>只读自动放行</span>
+                <span class="mode-tag"><i style="background:#f59e0b"></i>全权直打</span>
+              </div>
+            </li>
+
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 70ms">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </span>
+              <h3>精准上下文注入</h3>
+              <p>一键附带现场线索，让 termBot 直接基于真实配置与日志分析。</p>
+              <div class="mode-spectrum">
+                <span class="mode-tag">目录树选文件</span>
+                <span class="mode-tag">代码片段</span>
+                <span class="mode-tag">本地上传</span>
+              </div>
+            </li>
+
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 140ms">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+              </span>
+              <h3>交互式选项卡片</h3>
+              <p>遇到关键分叉或需要你拍板时，直接弹出按钮选项，点选即继续，不打断排障节奏。</p>
+            </li>
+
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 210ms">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+              </span>
+              <h3>云端历史可续</h3>
+              <p>会话记录云端持久保存，即便终端意外断开也能一键重连续聊。</p>
+            </li>
+          </ol>
+
+          <!-- Massive Flagship Beam-Border Cinema Stage -->
+          <div class="beam-shell" data-reveal>
+            <figure class="cinema-window">
+              <div class="cinema-chrome">
+                <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="chrome-title">FLAGSHIP // 全屏终端侧边 termBot 面板</span>
+                <span class="chrome-tag"><span class="live-dot" aria-hidden="true"></span>REAL RECORDING</span>
+              </div>
+              <div class="cinema-stage">
+                <video class="recording" aria-label="全屏终端右侧打开 termBot 面板" autoplay muted loop playsinline preload="none" data-src="/promo/real/termbot.mp4"></video>
+              </div>
+              <figcaption class="cinema-caption">
+                <span>真实平台界面录制 / termBot 面板</span>
+                <span>/promo/real/termbot.mp4</span>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           6. COMMAND HINTS ENGINE (#hints)
+           ==================================================================== -->
+      <section class="section section-divider" id="hints" aria-labelledby="hints-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">命令提示引擎</p>
+            <h2 id="hints-title">打一半，它知道你想打什么</h2>
+            <p>内置 750 个命令、5 万多个参数的提示目录：子命令、参数顺序无关、参数值候选、路径补全、本机历史，边打边出候选，Alt+数字直选，永不替你按回车。</p>
+            <div class="stat-strip">
+              <div class="stat-chip"><strong>750</strong><span>内置命令目录</span></div>
+              <div class="stat-chip"><strong>50,000+</strong><span>参数级索引</span></div>
+              <div class="stat-chip"><strong>Alt + 数字</strong><span>零回车直选</span></div>
+            </div>
+          </header>
+
+          <ol class="bento-4" aria-label="命令提示能力">
+            <li class="spotlight-card bento-card" data-reveal data-tilt>
+              <span class="bento-icon" aria-hidden="true">⌘</span>
+              <h3>参数级智能提示</h3>
+              <p><code>docker ps --</code>、<code>claude --effort</code> 均有精准候选与参数说明。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 70ms">
+              <span class="bento-icon" aria-hidden="true">▣</span>
+              <h3>真实路径与历史</h3>
+              <p><code>cd ~/</code> 按设备真实目录补全，命令历史按设备严格隔离。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 140ms">
+              <span class="bento-icon" aria-hidden="true">⇄</span>
+              <h3>自定义命令集合</h3>
+              <p>打造自己的命令树：可视化界面编辑、JSON 源码或 AI 生成草稿皆可。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 210ms">
+              <span class="bento-icon" aria-hidden="true">&gt;_</span>
+              <h3>宁缺勿错，零误补</h3>
+              <p>拿不准就不提示，绝不乱补，永不替你按下回车。</p>
+            </li>
+          </ol>
+
+          <figure class="cinema-window" data-reveal data-tilt>
+            <div class="cinema-chrome">
+              <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="chrome-title">HINTS // 参数级命令候选条</span>
+              <span class="chrome-tag">REAL RECORDING</span>
+            </div>
+            <div class="cinema-stage">
+              <video class="recording" aria-label="终端输入 docker ps -- 后底部出现参数候选条" autoplay muted loop playsinline preload="none" data-src="/promo/real/hints.mp4"></video>
+            </div>
+            <figcaption class="cinema-caption">
+              <span>真实平台界面录制 / 命令提示候选</span>
+              <span>/promo/real/hints.mp4</span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           7. DUAL-CHANNEL FAILOVER MATRIX (#dual-channel)
+           ==================================================================== -->
+      <section class="section section-divider" id="dual-channel" aria-labelledby="dual-channel-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">双通道降级</p>
+            <h2 id="dual-channel-title">一台设备，两条路</h2>
+            <p>同一台设备可同时配置 Paseo 与 SSH。Paseo 优先，协议不可用时整轮切 SSH——群聊、终端、文件列表打开时锁定通道，绝不在命令中途乱切，超时绝不重跑。</p>
+          </header>
+
+          <ol class="bento-4" aria-label="双通道在线状态" style="margin-bottom:0;">
+            <li class="spotlight-card bento-card" data-reveal data-tilt>
+              <span class="led-badge led-dual" aria-hidden="true">●</span>
+              <h3>双通在线</h3>
+              <p>纯绿点状态，Paseo 与 SSH 同时在线，高可用冗余随时就绪。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 70ms">
+              <span class="led-badge led-paseo" aria-hidden="true">P</span>
+              <h3>仅 Paseo</h3>
+              <p>终端常驻、服务子域隧道、文件流式传输全能力畅通。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 140ms">
+              <span class="led-badge led-ssh" aria-hidden="true">S</span>
+              <h3>仅 SSH</h3>
+              <p>零 daemon 依赖，关键时刻提供可靠救援与兜底执行。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 210ms">
+              <span class="led-badge led-edit" aria-hidden="true">⇄</span>
+              <h3>配置热生效</h3>
+              <p>配对链接、账号密码、通道启用开关，编辑保存即刻生效。</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           8. SECURITY GOVERNANCE (#security)
+           ==================================================================== -->
+      <section class="section section-divider" id="security" aria-labelledby="security-title">
+        <div class="container">
+          <div class="security-grid">
+            <div data-reveal>
+              <p class="eyebrow">安全治理</p>
+              <h2 id="security-title" style="margin-top:16px; font-family:var(--font-display); font-size:clamp(32px,4.1vw,50px); font-weight:700; letter-spacing:-0.035em; line-height:1.14;">高危指令，先交给人拍板</h2>
+              <p style="margin-top:14px; font-size:16px; color:var(--text-secondary); max-width:40ch;">在「运行与审批」查看目标设备和完整命令，再决定批准或拒绝。</p>
+
+              <div class="gov-cards">
+                <div class="spotlight-card gov-card">
+                  <strong>目标节点透明可见</strong>
+                  <span>清晰标注即将触达的设备主机</span>
+                </div>
+                <div class="spotlight-card gov-card">
+                  <strong>执行前完整审查</strong>
+                  <span>逐字核对待执行命令与参数</span>
+                </div>
+                <div class="spotlight-card gov-card">
+                  <strong>一键批准或拒绝</strong>
+                  <span>移动端随时响应安全闸门</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="security-glow" data-reveal style="--delay: 110ms">
+              <figure class="phone-bezel">
+                <div class="phone-screen">
+                  <div class="phone-island" aria-hidden="true"></div>
+                  <div class="cinema-stage">
+                    <img class="platform-shot portrait" src="/promo/real/mobile-approvals.jpg" width="390" height="760" loading="lazy" alt="移动控制台显示待审批的示例命令及批准、拒绝按钮">
+                  </div>
+                  <figcaption class="cinema-caption" style="justify-content:center;">真实平台截图 / 待审批</figcaption>
+                </div>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           9. PLATFORM ARCHITECTURE (#architecture)
+           ==================================================================== -->
+      <section class="section section-divider" id="architecture" aria-labelledby="architecture-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">平台架构</p>
+            <h2 id="architecture-title">从浏览器，连到设备</h2>
+            <p>云端 Agent 通过 Paseo 隧道分发任务，设备执行后将结果送回浏览器。</p>
+          </header>
+
+          <ol class="arch-flow" aria-label="浏览器到设备的连接路径">
+            <li class="spotlight-card arch-node" data-reveal>
+              <span class="bento-icon" aria-hidden="true">▣</span>
+              <h3>Web 控制台</h3>
+              <p class="mono" style="font-size:12px; color:var(--text-secondary);">HTTPS / WebSocket</p>
+              <span class="arch-conduit" aria-hidden="true"></span>
+            </li>
+            <li class="spotlight-card arch-node" data-reveal style="--delay: 70ms">
+              <span class="bento-icon" aria-hidden="true">⌘</span>
+              <h3>Cloudflare Worker</h3>
+              <p class="mono" style="font-size:12px; color:var(--text-secondary);">Durable Object 承载云端 Agent</p>
+              <span class="arch-conduit" aria-hidden="true"></span>
+            </li>
+            <li class="spotlight-card arch-node" data-reveal style="--delay: 140ms">
+              <span class="bento-icon" aria-hidden="true">⇄</span>
+              <h3>Paseo 隧道</h3>
+              <p class="mono" style="font-size:12px; color:var(--text-secondary);">连接设备侧 Paseo daemon</p>
+              <span class="arch-conduit" aria-hidden="true"></span>
+            </li>
+            <li class="spotlight-card arch-node" data-reveal style="--delay: 210ms">
+              <span class="bento-icon" aria-hidden="true">&gt;_</span>
+              <h3>设备集群执行</h3>
+              <p class="mono" style="font-size:12px; color:var(--emerald);">@muse @company @vps44</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           10. 3-STEP ONBOARDING (#start)
+           ==================================================================== -->
+      <section class="section section-divider" id="start" aria-labelledby="start-title">
+        <div class="container">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow">上手三步</p>
+            <h2 id="start-title">接入你的第一台设备</h2>
+          </header>
+
+          <ol class="steps-grid">
+            <li class="spotlight-card step-card" data-reveal>
+              <span class="step-bg-num" aria-hidden="true">01</span>
+              <span class="step-tag">STEP 01</span>
+              <h3>打开控制台</h3>
+              <p>使用部署时配置的凭据登录。</p>
+            </li>
+            <li class="spotlight-card step-card" data-reveal style="--delay: 70ms">
+              <span class="step-bg-num" aria-hidden="true">02</span>
+              <span class="step-tag">STEP 02</span>
+              <h3>添加设备</h3>
+              <p>在「添加机器」中使用 Paseo 配对链接或 SSH 接入。</p>
+            </li>
+            <li class="spotlight-card step-card" data-reveal style="--delay: 140ms">
+              <span class="step-bg-num" aria-hidden="true">03</span>
+              <span class="step-tag">STEP 03</span>
+              <h3>启用云端 Agent</h3>
+              <p>配置兼容端点与模型，回到群聊发送第一条任务。</p>
+            </li>
+          </ol>
+
+          <div class="spotlight-card cta-banner" data-reveal>
+            <div>
+              <h3 style="font-family:var(--font-display); font-size:22px; font-weight:700;">立即接入你的第一台设备</h3>
+              <p style="font-size:14px; color:var(--text-secondary); margin-top:4px;">在同一座云端控制台统一接管终端、文件、服务与 Agent。</p>
+            </div>
+            <span class="beam-shell-btn">
+              <a class="btn btn-primary btn-lg magnetic" href="/">进入控制台 <span aria-hidden="true">↗</span></a>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           11. FAQ (#faq)
+           ==================================================================== -->
+      <section class="section section-divider" id="faq" aria-labelledby="faq-title">
+        <div class="container">
+          <div class="faq-grid">
+            <div class="faq-sticky" data-reveal>
+              <p class="eyebrow">FAQ</p>
+              <h2 id="faq-title" style="margin-top:16px; font-family:var(--font-display); font-size:clamp(32px,3.6vw,44px); font-weight:700; letter-spacing:-0.035em;">常见问题</h2>
+            </div>
+
+            <div class="faq-list" data-reveal>
+              <details class="faq-item" open>
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q01</span><span>配置模型之前能用哪些功能？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>接入设备后即可使用终端、文件与监控。启用模型后可在群聊中调度设备。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q02</span><span>如何限制 Agent 的设备范围？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>在会话设置中选择允许访问的设备。清空名单后，该会话仅进行云端聊天。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q03</span><span>回滚群聊会影响已执行的命令吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>回滚截断聊天记录与云端上下文。已执行的命令、文件改动和审计记录保留。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q04</span><span>termBot 和群聊 Agent 有什么区别？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>群聊 Agent 调度多台设备；termBot 只服务当前终端，只打字和读输出，适合盯着一台机器排障。模式从只读规划到全权可选。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q05</span><span>命令提示能加自己的命令吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>能。系统设置里建自定义集合，命令、子命令、参数、可选值都能编，也可让 AI 按关键词或链接生成草稿再改。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q06</span><span>Paseo 和 SSH 能同时配在一台设备上吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>可以。设备编辑里两区并存，在线点区分双通、仅 Paseo（P）、仅 SSH（S）；打开群聊、终端或文件列表时自动选可用通道。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q07</span><span>存好的配对链接和 SSH 密码能查看吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>设备编辑里点「查看凭证」直接显示，经登录会话 HTTPS 传输，不落缓存。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q08</span><span>通过 SSH 接入的设备如何访问服务？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>SSH 设备使用主机直达链接。支持穿透的 Paseo 隧道可提供服务子域。</p>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">&gt;_</span><span>paseoTerm</span></a>
+          <span style="font-size:13px; color:var(--text-muted);">一句指令，多机并行</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <a class="btn btn-ghost" href="#top">返回顶部 ↑</a>
+          <a class="btn btn-primary" href="/">进入控制台 <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const motionBtn = document.querySelector(".motion-toggle");
+      let motionPaused = false;
+
+      function isMotionOn() {
+        return !reducedMotion.matches && !motionPaused && !document.hidden;
+      }
+
+      /* ----------------------------------------------------------------------
+         1. REAL VIDEO & IMAGE CINEMA HANDLER + HONEST STANDBY PLATE
+         ---------------------------------------------------------------------- */
+      function attachStandby(stage, mediaPath, label) {
+        if (stage.querySelector(".cinema-standby")) return;
+        const plate = document.createElement("div");
+        plate.className = "cinema-standby";
+        plate.innerHTML = `
+          <div class="standby-reel" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor"/>
+            </svg>
+          </div>
+          <code class="standby-path">${mediaPath}</code>
+          <span class="standby-note">${label || "真实平台录制"} · 部署至同源域名自动播放</span>
+        `;
+        stage.appendChild(plate);
+      }
+
+      const videos = document.querySelectorAll("video[data-src]");
+      const visibleVideos = new Set();
+
+      videos.forEach((video) => {
+        const stage = video.closest(".cinema-stage");
+        if (!stage) return;
+
+        // Add subtle hover-only Play/Pause + Fullscreen controls
+        const controls = document.createElement("div");
+        controls.className = "cinema-controls";
+        controls.innerHTML = `
+          <button type="button" class="ctrl-btn" data-act="toggle">暂停</button>
+          <button type="button" class="ctrl-btn" data-act="fs">全屏</button>
+        `;
+        stage.appendChild(controls);
+
+        const toggleBtn = controls.querySelector('[data-act="toggle"]');
+        const fsBtn = controls.querySelector('[data-act="fs"]');
+
+        toggleBtn.addEventListener("click", () => {
+          if (video.paused) {
+            video.play().catch(() => {});
+            toggleBtn.textContent = "暂停";
+          } else {
+            video.pause();
+            toggleBtn.textContent = "播放";
+          }
+        });
+
+        fsBtn.addEventListener("click", () => {
+          if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
+        });
+
+        video.addEventListener("error", () => {
+          attachStandby(stage, video.dataset.src, video.getAttribute("aria-label"));
+          stage.classList.add("is-standby");
+        });
+
+        video.addEventListener("loadeddata", () => {
+          stage.classList.remove("is-standby");
+        });
+      });
+
+      // Real image error fallback -> honest standby plate
+      document.querySelectorAll("img.platform-shot").forEach((img) => {
+        const stage = img.closest(".cinema-stage");
+        if (!stage) return;
+        img.addEventListener("error", () => {
+          attachStandby(stage, img.getAttribute("src"), "真实平台截图");
+          stage.classList.add("is-standby");
+        });
+      });
+
+      function syncVideo(video) {
+        const visible = visibleVideos.has(video);
+        const shouldPlay = visible && isMotionOn();
+        video.autoplay = shouldPlay;
+        if (visible && !video.hasAttribute("src")) {
+          video.preload = "auto";
+          video.src = video.dataset.src;
+        }
+        if (shouldPlay) {
+          video.play().catch(() => {});
+        } else {
+          video.pause();
+        }
+      }
+
+      const videoObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.intersectionRatio >= 0.2) visibleVideos.add(entry.target);
+          else visibleVideos.delete(entry.target);
+          syncVideo(entry.target);
+        }
+      }, { threshold: 0.2 });
+      videos.forEach((v) => videoObserver.observe(v));
+
+      /* ----------------------------------------------------------------------
+         2. 60FPS 3D PERSPECTIVE TELEMETRY CANVAS + PARTICLE CONSTELLATION
+         ---------------------------------------------------------------------- */
+      const canvas = document.getElementById("bg-canvas");
+      const ctx = canvas.getContext("2d");
+      let cw = 0, ch = 0, dpr = 1;
+      const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
+
+      const particles = Array.from({ length: 48 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        vx: (Math.random() - 0.5) * 0.00024,
+        vy: (Math.random() - 0.5) * 0.00024,
+        r: Math.random() * 1.4 + 0.7
+      }));
+
+      function resizeCanvas() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        cw = window.innerWidth;
+        ch = window.innerHeight;
+        canvas.width = cw * dpr;
+        canvas.height = ch * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function drawCanvas() {
+        ctx.clearRect(0, 0, cw, ch);
+        mouse.x += (mouse.tx - mouse.x) * 0.05;
+        mouse.y += (mouse.ty - mouse.y) * 0.05;
+
+        const ox = (mouse.x - 0.5) * -22;
+        const oy = (mouse.y - 0.5) * -18;
+
+        // Subtle cursor-reactive volumetric glow
+        const grad = ctx.createRadialGradient(mouse.x * cw, mouse.y * ch, 0, mouse.x * cw, mouse.y * ch, 340);
+        grad.addColorStop(0, "rgba(34, 230, 213, 0.06)");
+        grad.addColorStop(1, "transparent");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, cw, ch);
+
+        // 3D telemetry dot matrix
+        const step = 56;
+        ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+        for (let x = ox % step; x < cw; x += step) {
+          for (let y = oy % step; y < ch; y += step) {
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+
+        // Luminous constellation & mouse-proximity beams
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          if (isMotionOn()) {
+            p.x = (p.x + p.vx + 1) % 1;
+            p.y = (p.y + p.vy + 1) % 1;
+          }
+          const px = p.x * cw + ox * 1.5;
+          const py = p.y * ch + oy * 1.5;
+
+          for (let j = i + 1; j < particles.length; j++) {
+            const q = particles[j];
+            const qx = q.x * cw + ox * 1.5;
+            const qy = q.y * ch + oy * 1.5;
+            const d = Math.hypot(px - qx, py - qy);
+            if (d < 150) {
+              ctx.strokeStyle = `rgba(34, 230, 213, ${(1 - d / 150) * 0.12})`;
+              ctx.lineWidth = 0.8;
+              ctx.beginPath();
+              ctx.moveTo(px, py);
+              ctx.lineTo(qx, qy);
+              ctx.stroke();
+            }
+          }
+
+          ctx.fillStyle = "rgba(126, 252, 233, 0.45)";
+          ctx.beginPath();
+          ctx.arc(px, py, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (isMotionOn()) requestAnimationFrame(drawCanvas);
+      }
+
+      window.addEventListener("pointermove", (e) => {
+        if (e.pointerType !== "mouse") return;
+        mouse.tx = e.clientX / Math.max(1, cw);
+        mouse.ty = e.clientY / Math.max(1, ch);
+      }, { passive: true });
+
+      function syncMotion() {
+        const on = isMotionOn();
+        root.dataset.motion = on ? "on" : "off";
+        motionBtn.hidden = reducedMotion.matches;
+        motionBtn.textContent = motionPaused ? "恢复动效" : "暂停动效";
+        motionBtn.setAttribute("aria-pressed", String(motionPaused));
+        videos.forEach(syncVideo);
+        if (on) requestAnimationFrame(drawCanvas);
+        else drawCanvas();
+      }
+
+      motionBtn.addEventListener("click", () => {
+        motionPaused = !motionPaused;
+        syncMotion();
+      });
+      reducedMotion.addEventListener("change", syncMotion);
+      document.addEventListener("visibilitychange", syncMotion);
+      window.addEventListener("resize", resizeCanvas, { passive: true });
+      resizeCanvas();
+      syncMotion();
+
+      /* ----------------------------------------------------------------------
+         3. SPOTLIGHT CARDS, SUBTLE 3D TILT & MAGNETIC CTAS
+         ---------------------------------------------------------------------- */
+      document.querySelectorAll(".spotlight-card").forEach((card) => {
+        card.addEventListener("pointermove", (e) => {
+          if (e.pointerType !== "mouse" || !isMotionOn()) return;
+          const r = card.getBoundingClientRect();
+          card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+          card.style.setProperty("--my", `${e.clientY - r.top}px`);
+        });
+      });
+
+      document.querySelectorAll("[data-tilt]").forEach((el) => {
+        el.addEventListener("pointermove", (e) => {
+          if (e.pointerType !== "mouse" || !isMotionOn()) return;
+          const r = el.getBoundingClientRect();
+          const dx = (e.clientX - r.left) / r.width - 0.5;
+          const dy = (e.clientY - r.top) / r.height - 0.5;
+          el.style.transform = `perspective(1100px) rotateX(${(-dy * 4.5).toFixed(2)}deg) rotateY(${(dx * 4.5).toFixed(2)}deg) translateY(-2px)`;
+        });
+        el.addEventListener("pointerleave", () => {
+          el.style.transform = "";
+        });
+      });
+
+      document.querySelectorAll(".magnetic").forEach((btn) => {
+        btn.addEventListener("pointermove", (e) => {
+          if (e.pointerType !== "mouse" || !isMotionOn()) return;
+          const r = btn.getBoundingClientRect();
+          const x = (e.clientX - r.left - r.width / 2) * 0.16;
+          const y = (e.clientY - r.top - r.height / 2) * 0.16;
+          btn.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+        });
+        btn.addEventListener("pointerleave", () => { btn.style.transform = ""; });
+      });
+
+      /* ----------------------------------------------------------------------
+         4. REVEAL CHOREOGRAPHY, COUNTERS & SCROLL-SPY PROGRESS
+         ---------------------------------------------------------------------- */
+      const revealObs = new IntersectionObserver((entries, obs) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          entry.target.classList.add("is-visible");
+          obs.unobserve(entry.target);
+        }
+      }, { threshold: 0.1 });
+      document.querySelectorAll("[data-reveal]").forEach((el) => revealObs.observe(el));
+
+      const countObs = new IntersectionObserver((entries, obs) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          obs.unobserve(entry.target);
+          const el = entry.target;
+          const target = Number(el.dataset.count);
+          const pad = Number(el.dataset.pad || 0);
+          if (!isMotionOn()) {
+            el.textContent = pad ? String(target).padStart(pad, "0") : String(target);
+            continue;
+          }
+          const started = performance.now();
+          const tick = (now) => {
+            const p = Math.min(1, (now - started) / 720);
+            const eased = 1 - Math.pow(1 - p, 3);
+            const val = Math.round(target * eased);
+            el.textContent = pad ? String(val).padStart(pad, "0") : String(val);
+            if (p < 1) requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        }
+      }, { threshold: 0.3 });
+      document.querySelectorAll("[data-count]").forEach((el) => countObs.observe(el));
+
+      const scrollBar = document.getElementById("scroll-progress");
+      const dockBar = document.getElementById("dock-progress-bar");
+      const workbench = document.getElementById("workbench");
+      const dock = document.querySelector(".workbench-dock");
+      const waypoints = Array.from(document.querySelectorAll(".dock-links a"))
+        .map((a) => ({ a, target: document.querySelector(a.getAttribute("href")) }))
+        .filter((w) => w.target);
+
+      const clamp = (v) => Math.min(1, Math.max(0, v));
+
+      function updateScroll() {
+        const range = Math.max(1, root.scrollHeight - root.clientHeight);
+        scrollBar.style.transform = `scaleX(${clamp(window.scrollY / range)})`;
+
+        if (workbench && dock) {
+          const wbRect = workbench.getBoundingClientRect();
+          const line = dock.getBoundingClientRect().bottom + 36;
+          dockBar.style.transform = `scaleX(${clamp((line - wbRect.top) / Math.max(1, wbRect.height))})`;
+          let current = waypoints[0];
+          for (const wp of waypoints) {
+            if (wp.target.getBoundingClientRect().top <= line) current = wp;
+          }
+          for (const wp of waypoints) {
+            if (wp === current) wp.a.setAttribute("aria-current", "location");
+            else wp.a.removeAttribute("aria-current");
+          }
+        }
+      }
+
+      let rafId = 0;
+      const queueScroll = () => {
+        if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; updateScroll(); });
+      };
+      window.addEventListener("scroll", queueScroll, { passive: true });
+      window.addEventListener("resize", queueScroll, { passive: true });
+      updateScroll();
+    })();
+  </script>
+</body>
+</html>

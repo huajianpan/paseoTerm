@@ -1,0 +1,17 @@
+[Unit]
+Description=paseoTerm local adapter (bridges this VM's Paseo peers + SSH peers to the paseoTerm Worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# VM 以 root 运行，但家目录是 /home/hatch：显式设 HOME，否则 run-local.sh
+# 里 cat ~/workspace/paseo-mesh/.mesh-token 会解析到 /root/… 而失败。
+Environment=HOME=/home/hatch
+WorkingDirectory=/home/hatch/workspace/paseo-mesh/adapter
+ExecStart=/bin/bash /home/hatch/workspace/paseo-mesh/adapter/run-local.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

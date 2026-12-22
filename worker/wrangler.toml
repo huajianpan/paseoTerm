@@ -1,0 +1,29 @@
+name = "paseo-mesh"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["enable_ctx_exports"]
+keep_vars = true
+
+# Paseo Mesh Router (MVP-1): group chat + @ dispatch + batch fan-in.
+# Deploy: ../deploy/deploy.py (API upload, bindings replayed verbatim).
+#
+# Bindings:
+#   DB     d1                       peers / messages / tasks
+#   ROOMS  durable_object_namespace MeshRoom (chat + adapter sockets)
+# Secrets:
+#   MESH_TOKEN  shared token for every API/WS route (generated at deploy,
+#               stored only in ~/workspace/paseo-mesh/.mesh-token, 0600)
+#   WORKER_ORIGIN  plain text workers.dev origin set by deploy.py so the
+#                  Room DO can query its own /internal/build-version route
+
+[[d1_databases]]
+binding = "DB"
+database_name = "paseo-mesh-db"
+database_id = "<created by deploy.py>"
+
+[durable_objects]
+bindings = [{ name = "ROOMS", class_name = "MeshRoom" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MeshRoom"]
