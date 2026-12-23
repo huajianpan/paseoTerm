@@ -33,9 +33,10 @@ function peerPlatform(peer?: Peer): "windows" | "unix" {
   return "unix";
 }
 
-// 页签状态圆点：绿=已连接，黄=连接中（打开/附着/重连中），红=断线（会话已结束）
-function sessionState(session: { ended: boolean; opened: boolean }, meshStatus: string) {
+// 页签状态圆点：绿=已连接，黄=连接中（打开/附着/重连中），灰=已停放，红=断线（会话已结束）
+function sessionState(session: { ended: boolean; opened: boolean; parked: boolean }, meshStatus: string) {
   if (session.ended) return { color: "var(--lobe-color-error)", label: i18n.t("断线") };
+  if (session.parked && !session.opened) return { color: "var(--lobe-color-text-quaternary, #999)", label: i18n.t("已停放") };
   if (session.opened && meshStatus === "connected") return { color: "var(--lobe-color-success)", label: i18n.t("已连接") };
   return { color: "var(--lobe-color-warning)", label: i18n.t("连接中") };
 }
@@ -69,6 +70,11 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   const displayed = Math.min(page, Math.max(0, Math.ceil(terminals.sessions.length / pageSize) - 1));
 
   useEffect(() => { if (activeIndex >= 0) setPage(Math.floor(activeIndex / pageSize)); }, [activeIndex]);
+
+  /* 标签口径（用户 2026-12-23）：服务端会话为准，进终端页拉全部未结束
+     会话补齐标签（含已停放），与聊天「添加已连接终端」同一数据源。 */
+  const syncFromServer = terminals.syncFromServer;
+  useEffect(() => { if (visible) void syncFromServer(); }, [syncFromServer, visible]);
 
   /* 路由状态（用户 2026-12-06）：当前会话同步进 URL，刷新后回到同一页签。 */
   useEffect(() => {
@@ -181,7 +187,7 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                   <span title={state.label} aria-label={state.label} style={{ width: 8, height: 8, borderRadius: "50%", background: state.color, flexShrink: 0 }} />
                   <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 18, height: 18, padding: "0 4px", borderRadius: 999, background: termMark(session.sid, terminals.sessions.map((item) => item.sid)).color, color: "#fff", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{termMark(session.sid, terminals.sessions.map((item) => item.sid)).n}</span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}{session.ended ? t("（已结束）") : ""}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}{session.ended ? t("（已结束）") : session.parked && !session.opened ? t("（已停放）") : ""}</span>
                   {peer && <PeerOnlineDot peer={peer} />}
                 </span>
               </Button>

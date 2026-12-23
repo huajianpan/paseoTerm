@@ -1042,6 +1042,7 @@ export const en: Record<string, string> = {
   "（不完整）": "(incomplete)",
   "（可不选）": "(optional)",
   "（已结束）": "(ended)",
+  "（已停放）": "(parked)",
   "（无指令）": "(no instruction)",
   "（离线）": "(offline)",
   "（空文件）": "(empty file)",

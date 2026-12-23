@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Mesh } from "@/hooks/use-mesh";
 import type { Peer } from "@/hooks/use-peers";
 import i18n from "@/lib/i18n";
+import { api } from "@/lib/api";
 
-export type TermMeta = { sessionId: string; peerId: string; cwd?: string; createdAt?: number; attached?: boolean; cloud?: string };
+export type TermMeta = { sessionId: string; peerId: string; cwd?: string; createdAt?: number; attached?: boolean; cloud?: string; status?: string };
 type TermLine = { seq?: number; data: string };
 type TermOutput = { lastSeq: number; lines: TermLine[] };
 type OutputListener = (data: string, reset?: boolean) => void;
@@ -15,6 +16,7 @@ export type TermSession = {
   restored: boolean;
   opened: boolean;
   ended: boolean;
+  parked: boolean;
   attachPending: boolean;
   reconnects: number;
   cols: number;
@@ -37,9 +39,9 @@ function closedSave(ids: Record<string, string>) {
   try { localStorage.setItem(CLOSED_KEY, JSON.stringify(ids)); } catch {}
 }
 
-function fresh(sid: string, peerId: string, cwd = "", restored = false, createdAt = 0): TermSession {
+function fresh(sid: string, peerId: string, cwd = "", restored = false, createdAt = 0, parked = false): TermSession {
   return {
-    sid, peerId, cwd, createdAt, restored, opened: false, ended: false, attachPending: false,
+    sid, peerId, cwd, createdAt, restored, opened: false, ended: false, parked, attachPending: false,
     reconnects: 0, cols: 0, rows: 0, error: "",
   };
 }
@@ -63,8 +65,10 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     mirror.current.set(session.sid, session);
     setSessions((current) => {
       const index = current.findIndex((item) => item.sid === session.sid);
-      if (index < 0) return [...current, session];
-      return current.map((item) => (item.sid === session.sid ? session : item));
+      if (index >= 0) return current.map((item) => (item.sid === session.sid ? session : item));
+      const next = [...current, session];
+      next.sort((a, b) => a.createdAt - b.createdAt || a.sid.localeCompare(b.sid));
+      return next;
     });
   }
 
@@ -151,7 +155,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     activeRef.current = sid;
     setActive(sid);
     const session = mirror.current.get(sid);
-    if (session?.restored && !session.opened && !session.ended && !session.attachPending && !timers.current.has(sid)) {
+    if (session?.restored && (!session.opened || session.parked) && !session.ended && !session.attachPending && !timers.current.has(sid)) {
       if (!sendAttach(session)) schedule(sid);
     }
   }, [send]);
@@ -185,8 +189,19 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
         }
         if (reconciled) closedSave(closed.current);
         for (const meta of list) {
-          if (!meta?.sessionId || Object.hasOwn(closed.current, meta.sessionId) || mirror.current.has(meta.sessionId)) continue;
-          const session = fresh(meta.sessionId, meta.peerId || peerId, meta.cwd || "", true, meta.createdAt || 0);
+          if (!meta?.sessionId || Object.hasOwn(closed.current, meta.sessionId)) continue;
+          const existing = mirror.current.get(meta.sessionId);
+          if (existing) {
+            if (!existing.opened && !existing.ended) {
+              patch(meta.sessionId, {
+                parked: meta.status === "parked",
+                ...(existing.cwd ? {} : { cwd: meta.cwd || "" }),
+                ...(existing.createdAt ? {} : { createdAt: meta.createdAt || 0 }),
+              });
+            }
+            continue;
+          }
+          const session = fresh(meta.sessionId, meta.peerId || peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked");
           commit(session);
           if (!activeRef.current) activate(session.sid);
         }
@@ -221,7 +236,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
         clearWatchdog(sid);
         const timer = timers.current.get(sid);
         if (timer) { clearTimeout(timer); timers.current.delete(sid); }
-        patch(sid, { opened: true, attachPending: false, reconnects: 0, error: "" });
+        patch(sid, { opened: true, parked: false, attachPending: false, reconnects: 0, error: "" });
         if (session.cols && session.rows) send({ type: "term_input", sessionId: sid, data: "", resize: { cols: session.cols, rows: session.rows } });
         setErrors((current) => { if (!(sid in current)) return current; const next = { ...current }; delete next[sid]; return next; });
         return;
@@ -230,7 +245,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
         clearWatchdog(sid);
         const timer = timers.current.get(sid);
         if (timer) { clearTimeout(timer); timers.current.delete(sid); }
-        patch(sid, { ended: true, attachPending: false });
+        patch(sid, { ended: true, parked: false, attachPending: false });
         appendOutput(sid, `\r\n[${i18n.t("会话已结束")}]\r\n`);
         return;
       }
@@ -264,7 +279,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
 
   const open = useCallback((peerId: string, cwd = "") => {
     const sid = `ts-${crypto.randomUUID()}`;
-    const session = fresh(sid, peerId, cwd);
+    const session = fresh(sid, peerId, cwd, false, Date.now());
     commit(session);
     activate(sid);
     if (!sendOpen(session)) schedule(sid);
@@ -333,5 +348,44 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     if (!sendOpen(reopened)) schedule(reopened.sid);
   }, [activate, send]);
 
-  return { sessions, active, errors, setActive: activate, open, restore, close, resize, input, refresh, subscribeOutput };
+  // Server is the source of truth for which terminals exist (same list as
+  // the chat "add connected terminals" picker, minus ended): entering the
+  // terminal page backfills tabs for live + parked sessions this browser
+  // never opened. Local state only remembers the selected tab and tabs the
+  // user explicitly closed here (closed.current), which stay closed.
+  const syncFromServer = useCallback(async () => {
+    let list: TermMeta[] = [];
+    try {
+      const result = await api<{ sessions: TermMeta[] }>("/api/term-sessions?all=1");
+      list = Array.isArray(result.sessions) ? result.sessions : [];
+    } catch { return; }
+    for (const meta of list) {
+      if (!meta?.sessionId || !meta.peerId) continue;
+      const existing = mirror.current.get(meta.sessionId);
+      if (meta.status === "ended") {
+        if (existing && !existing.opened && !existing.ended) patch(meta.sessionId, { ended: true, parked: false, attachPending: false });
+        continue;
+      }
+      if (Object.hasOwn(closed.current, meta.sessionId)) continue;
+      if (existing) {
+        if (!existing.opened && !existing.ended) {
+          patch(meta.sessionId, {
+            parked: meta.status === "parked",
+            ...(existing.cwd ? {} : { cwd: meta.cwd || "" }),
+            ...(existing.createdAt ? {} : { createdAt: meta.createdAt || 0 }),
+          });
+        }
+        continue;
+      }
+      commit(fresh(meta.sessionId, meta.peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked"));
+    }
+    if (!activeRef.current && mirror.current.size) {
+      const tabs = [...mirror.current.values()].filter((item) => !item.ended)
+        .sort((a, b) => a.createdAt - b.createdAt || a.sid.localeCompare(b.sid));
+      const first = tabs.find((item) => !item.parked) ?? tabs[0];
+      if (first) activate(first.sid);
+    }
+  }, [activate]);
+
+  return { sessions, active, errors, setActive: activate, open, restore, close, resize, input, refresh, subscribeOutput, syncFromServer };
 }

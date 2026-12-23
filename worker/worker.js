@@ -14238,7 +14238,7 @@ export class MeshRoom {
     if (path === "/internal/term-sessions") {
       const body = await request.json().catch(() => ({}));
       const conversationId = normalizeConversationId(body.conversationId || DEFAULT_CONVERSATION_ID);
-      return Response.json({ sessions: await this.agentTerminalSessions(conversationId) });
+      return Response.json({ sessions: await this.agentTerminalSessions(conversationId, body.all === true) });
     }
     if (path === "/internal/term-context") {
       const body = await request.json().catch(() => ({}));
@@ -14806,8 +14806,10 @@ export class MeshRoom {
     }
     return this.adapterSend(sess.peerId, { type: "term_input", sessionId: sess.sessionId, data });
   }
-  async agentTerminalSessions(conversationId) {
-    const scope = await loadDeviceScope(this.env, conversationId);
+  async agentTerminalSessions(conversationId, all = false) {
+    // all=true is the operator terminal page: chat device scope restricts
+    // the agent, not the operator's own tabs, so list every device.
+    const scope = all ? null : await loadDeviceScope(this.env, conversationId);
     const peers = await listPeers(this.env).catch(() => []);
     const allowed = (peerId) => scope === null || scope.has(peerId);
     const rows = await qAll(this.env, "SELECT * FROM term_sessions").catch(() => []);
@@ -17128,7 +17130,7 @@ const workerRoutes = {
       if (conversationId !== DEFAULT_CONVERSATION_ID && !(await getConversation(env.DB, conversationId))) {
         return json({ error: "conversation_not_found" }, 404, headers);
       }
-      const result = await roomFetch(env, "/internal/term-sessions", { conversationId });
+      const result = await roomFetch(env, "/internal/term-sessions", { conversationId, all: url.searchParams.get("all") === "1" });
       if (!result || !Array.isArray(result.sessions)) return json({ error: "terminal_list_unavailable" }, 503, headers);
       return json({ sessions: result.sessions }, 200, headers);
     }
