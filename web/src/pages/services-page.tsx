@@ -49,10 +49,12 @@ function serviceUrl(peer: Peer, item: Service) {
   return `/svc/${encodeURIComponent(peer.serverId)}/${item.port}${item.path}`;
 }
 
-// One primary action per row. Hovering 打开 offers the three entry
-// kinds (path / subdomain / preview hash); unconfigured kinds are
-// greyed out. Clicking 打开 itself keeps the default entry. The ⋯
-// menu (hover or click) copies the same three links, then edit/delete.
+// One primary action per row. Hovering or clicking 打开 only opens
+// the entry picker (path / subdomain / preview hash / auto-allocate);
+// unconfigured kinds are greyed out. Navigation happens solely from
+// picking an entry inside the popup — the button itself never jumps
+// (user ruling; mobile tap likewise just opens the popup). The ⋯
+// menu (hover or click) copies the same links, then edit/delete.
 type AutoAllocateResult = { url: string; hash: string; allocated: boolean };
 function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitle, onEdit, onDelete, onAutoAllocate, autoState, tunnelEntries = true }: {
   href: string; links: string[]; previewLinks?: string[]; disabled?: boolean; disabledTitle?: string;
@@ -163,8 +165,7 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
       <DropdownMenu placement="bottomRight" trigger="both" items={openItems} open={openMenu} onOpenChange={(next) => { if (next || !allocatingRef.current) setOpenMenu(next); }}>
         <Button
           htmlType="button" variant="primary" size="small" icon={<ArrowUpRight size={14} />}
-          disabled={disabled || !primary} title={disabled ? disabledTitle : primary}
-          onClick={() => open(primary)}
+          disabled={disabled || !primary} title={disabled ? disabledTitle : undefined}
         >
           {t("打开")}
         </Button>
