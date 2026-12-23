@@ -142,25 +142,31 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
+function prettyJson(text: string) {
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
+}
+
 function ResultBody({ message, task }: { message: Message; task?: Task }) {
   const { t } = useTranslation();
   const failed = /^(执行失败|执行超时|已跳过)/.test(message.text);
-  const errorStart = message.text.search(/\{\s*"(?:code|message)"/);
+  // 必须含 "error"：LLM 端点错误是 {"error":{"message":...}}，漏掉会在 JSON 中间切开，
+  // 主文案留半截 {"error":、详情只剩尾巴。
+  const errorStart = message.text.search(/\{\s*"(?:error|code|message)"/);
   const status = message.text.startsWith("执行超时") ? "timeout" : message.text.startsWith("已跳过") ? "skipped" : "failed";
   if (failed) return (
     <Flexbox gap={8}>
       <div><RunStatusBadge status={status} label={message.text.split(/[：:\n]/, 1)[0]} /></div>
-      {task && <CodeBlock value={task.prompt} />}
+      {task && <CodeBlock wrap value={task.prompt} />}
       <MessageText text={errorStart >= 0 ? message.text.slice(0, errorStart).trim() : message.text} />
-      {errorStart >= 0 && <details><summary style={{ cursor: "pointer", fontSize: 12 }}>{t("错误详情")}</summary><CodeBlock value={message.text.slice(errorStart)} /></details>}
+      {errorStart >= 0 && <details><summary style={{ cursor: "pointer", fontSize: 12 }}>{t("错误详情")}</summary><CodeBlock wrap value={prettyJson(message.text.slice(errorStart).trim())} /></details>}
     </Flexbox>
   );
   if (task) return (
     <Flexbox gap={8}>
       <Text type="secondary" fontSize={11} strong>{t("命令")}</Text>
-      <CodeBlock value={task.prompt} />
+      <CodeBlock wrap value={task.prompt} />
       <Text type="secondary" fontSize={11} strong>{t("输出")}</Text>
-      <CodeBlock value={message.text} />
+      <CodeBlock wrap value={message.text} />
     </Flexbox>
   );
   return <MessageText text={message.text} />;
@@ -215,6 +221,7 @@ export function ChatCard({ message, approval, task, onChange, onBackup, enqueueR
   const { t } = useTranslation();
   const [runDetailId, setRunDetailId] = useState("");
   const [runMissing, setRunMissing] = useState("");
+  const [rerunning, setRerunning] = useState(false);
   const notice = message.kind === "notice" || message.sender === "mesh-router";
   const own = message.sender === "user";
   const cloud = message.sender === "云端";
@@ -284,6 +291,16 @@ export function ChatCard({ message, approval, task, onChange, onBackup, enqueueR
       if (data.runs[0]) setRunDetailId(data.runs[0].id); else setRunMissing(t("该消息没有运行记录（未创建或已被清理）"));
     } catch (e) { setRunMissing(errorMessage(e)); }
   };
+  const failedResult = message.kind === "result" && !!message.batchId && /^(执行失败|执行超时|已跳过)/.test(message.text);
+  const rerun = async () => {
+    if (rerunning) return;
+    setRerunning(true); setRunMissing("");
+    try {
+      await api("/api/messages/rerun", "POST", { batchId: message.batchId });
+      onChange();
+    } catch (e) { setRunMissing(errorMessage(e)); }
+    finally { setRerunning(false); }
+  };
   const runDetailModal = runDetailId ? (
     <RunDetail key={runDetailId} id={runDetailId} subscribe={mesh.subscribe} onClose={() => setRunDetailId("")} onChange={onChange} />
   ) : null;
@@ -291,6 +308,7 @@ export function ChatCard({ message, approval, task, onChange, onBackup, enqueueR
     { key: "discard", label: t("移除失败的消息"), icon: <Trash2 size={14} />, onClick: () => onDiscard(pending.body.clientId) },
   ] : []) : [
     { key: "quote", label: t("引用"), icon: <Quote size={14} />, onClick: () => onQuote(reference()) },
+    ...(failedResult ? [{ key: "rerun", label: t("重新运行"), icon: <RotateCcw size={14} />, disabled: rerunning, onClick: () => void rerun() }] : []),
     ...(canViewRun ? [{ key: "run-detail", label: t("查看运行详情"), icon: <Activity size={14} />, onClick: () => void openRunDetail() }] : []),
     { key: "favorite", label: favorite ? t("取消收藏") : t("收藏消息"), icon: favorite ? <BookmarkMinus size={14} /> : <Bookmark size={14} />,
       onClick: () => onFavorite(message.id, !favorite) },

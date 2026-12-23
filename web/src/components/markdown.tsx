@@ -52,10 +52,10 @@ export function CopyButton({ value, children }: { value: string; children?: Reac
   );
 }
 
-export function CodeBlock({ value }: { value: string }) {
+export function CodeBlock({ value, wrap = false }: { value: string; wrap?: boolean }) {
   const [full, setFull] = useState<{ content: string; language: string } | null>(null);
   return (
-    <div className="mesh-md" style={{ minWidth: 0, maxWidth: "100%" }}>
+    <div className={wrap ? "mesh-md mesh-code-wrap" : "mesh-md"} style={{ minWidth: 0, maxWidth: "100%" }}>
       <Highlighter language="text" style={{ maxHeight: 320, overflow: "auto" }}
         actionsRender={fullscreenAction((content, language) => setFull({ content, language }))}>{value}</Highlighter>
       {full && <CodeFullscreen content={full.content} language={full.language} onClose={() => setFull(null)} />}

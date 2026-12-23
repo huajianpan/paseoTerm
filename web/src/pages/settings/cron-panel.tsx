@@ -88,7 +88,7 @@ function LogCard({ log }: { log: Log }) {
         </dl>
         {(log.exitCode != null || log.reason || log.truncated) && <Text type="secondary" fontSize={12}>{[log.exitCode == null ? "" : t("退出码 {{code}}", { code: log.exitCode }), log.reason, log.truncated ? t("输出已截断") : ""].filter(Boolean).join(" · ")}</Text>}
         <Text type="secondary" fontSize={12}>{t("通知")} {t(cronStatuses[notify] ?? notify)}{log.notificationHttp ? ` · HTTP ${log.notificationHttp}` : ""}{log.notificationReason ? ` · ${log.notificationReason}` : ""}</Text>
-        {log.output && <CodeBlock value={log.output} />}
+        {log.output && <CodeBlock wrap value={log.output} />}
         {log.taskId && <Text code fontSize={12} style={{ wordBreak: "break-all" }}>Task {log.taskId}</Text>}
         {log.runId && <div><Button htmlType="button" size="small" variant="outline" onClick={() => navigate(`/runs?run=${encodeURIComponent(log.runId!)}`)}>{t("查看 Agent 运行")}</Button></div>}
       </Flexbox>

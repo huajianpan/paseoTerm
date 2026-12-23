@@ -1608,6 +1608,7 @@ export const fr: Record<string, string> = {
   "设备已启用": "Appareil activé",
   "查看凭证": "Voir les identifiants",
   "查看运行详情": "Voir les détails d'exécution",
+  "重新运行": "Relancer",
   "找不到对应运行记录": "Aucune exécution correspondante",
   "该消息没有运行记录（未创建或已被清理）": "Aucune exécution pour ce message (jamais créée ou purgée)",
   "设备已删除": "Appareil supprimé",

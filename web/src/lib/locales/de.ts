@@ -1608,6 +1608,7 @@ export const de: Record<string, string> = {
   "设备已启用": "Gerät aktiviert",
   "查看凭证": "Zugangsdaten ansehen",
   "查看运行详情": "Ausführungsdetails ansehen",
+  "重新运行": "Erneut ausführen",
   "找不到对应运行记录": "Kein passender Lauf gefunden",
   "该消息没有运行记录（未创建或已被清理）": "Kein Lauf für diese Nachricht (nie erstellt oder bereinigt)",
   "设备已删除": "Gerät gelöscht",

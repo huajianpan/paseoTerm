@@ -418,6 +418,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     return () => window.removeEventListener("mesh-termbot-ask", onAsk);
   }, [t]);
   const [error, setError] = useState("");
+  const [lastFailed, setLastFailed] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => { const el = scroll.current; if (el) el.scrollTop = el.scrollHeight; }, [messages, cards, busy]);
   messagesRef.current = messages;
@@ -575,6 +576,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     busyRef.current = true;
     setBusy(true);
     setError("");
+    setLastFailed(false);
     let currentMessages = initialMessages;
     try {
       // Auto-compaction aligned with cloud agent: summarize oldest half
@@ -665,11 +667,21 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     } catch (failure) {
       const message = errorMessage(failure);
       setError(message);
+      setLastFailed(true);
       persistMessages([...messagesRef.current, assistantMessage(t("请求失败：{{reason}}", { reason: message }))]);
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
+  }
+
+  function rerunFailed() {
+    if (busy || pendingCalls.current.size) return;
+    const current = messagesRef.current;
+    const last = current[current.length - 1];
+    const base = last && last.role === "assistant" && !last.tool_calls?.length ? current.slice(0, -1) : current;
+    if (!base.some((message) => message.role === "user")) return;
+    void runConversation(persistMessages(base));
   }
 
   function submit(override?: string) {
@@ -711,6 +723,9 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
           <TermBotTranscriptContent messages={messages} cards={cards} busy={busy} sessionEnded={session.ended} onSettle={settleTool} onChooseOption={(label) => submit(label)} onQuote={(text) => setQuote(text)} onDelete={(index) => persistMessages(messagesRef.current.filter((_, i) => i !== index))} />
         </div>
         <Feedback error={error} />
+        {lastFailed && !busy && (
+          <div><Button htmlType="button" size="small" variant="outline" onClick={rerunFailed}>{t("重新运行")}</Button></div>
+        )}
         <div className="mesh-termbot-composer">
           {attachments.length > 0 && (
             <div className="mesh-termbot-chips">

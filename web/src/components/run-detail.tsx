@@ -120,7 +120,7 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
                           <Flexbox gap={8} style={{ minWidth: 0, paddingTop: 8 }}>
                             <Text type="secondary" fontSize={12}>{timestampFull(step.created)} · {t("输入 {{input}} / 输出 {{output}} token{{risk}}", { input: token(step.tokensIn), output: token(step.tokensOut), risk: step.riskLevel ? t(" · 风险 {{level}}", { level: step.riskLevel }) : "" })}</Text>
                             {step.argsJson && <><Text fontSize={12} strong>{t("参数")}</Text><ClampedText code text={pretty(step.argsJson)} /></>}
-                            {step.resultJson && <><Text fontSize={12} strong>{t("结果")}</Text><CodeBlock value={pretty(step.resultJson)} /></>}
+                            {step.resultJson && <><Text fontSize={12} strong>{t("结果")}</Text><CodeBlock wrap value={pretty(step.resultJson)} /></>}
                           </Flexbox>
                         </details>
                       );

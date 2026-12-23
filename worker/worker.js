@@ -3372,6 +3372,12 @@ export async function createMessageWithTasks(env, { sender, text, hop = 0, kind,
         task.status = "failed";
         task.error = started.error;
         await setTaskTerminal(env, task.id, "failed", { error: started.error });
+        if (!isCronBatch(batchId)) {
+          await recordCloudRoleSessionTurn(env, {
+            id: "task:" + task.id, batch_id: batchId, conversation_id: targetConversation,
+            instruction: taskPrompt, final_text: started.error, tokens_in: 0, tokens_out: 0, last_prompt_tokens: 0,
+          }, att?.files || [], "failed").catch(() => {});
+        }
       } else {
         task.status = "running";
       }
@@ -4045,13 +4051,19 @@ async function rotateCloudRoleSession(env, session, resolved, reason, conversati
   await broadcast(env, { type: "message", message: notice, summaryThrough });
   return { ...session, seed, updated, tokens_used: 0, last_prompt_tokens: 0 };
 }
-export async function recordCloudRoleSessionTurn(env, run, attachments = []) {
+export async function recordCloudRoleSessionTurn(env, run, attachments = [], outcome = "done") {
   const conversation = normalizeConversationId(run.conversation_id);
   const batchId = run.batch_id || null;
   const messages = await cloudRoleBatchMessages(env, conversation, batchId ? [batchId] : []);
   const { prompts, replies } = cloudRoleBatchSides(messages.get(batchId) || []);
   const instruction = chatAttachmentText(String(run.instruction || ""), attachments, true);
-  const summary = summarizeChatReply(String(run.final_text || ""));
+  const rawSummary = summarizeChatReply(String(run.final_text || ""));
+  // Failed/timeout/cancelled turns MUST enter context too: otherwise the
+  // user's failed instruction vanishes and a later "重新运行" re-runs the
+  // previous recorded turn instead (observed live 2026-12-23).
+  const summary = outcome === "done" ? rawSummary
+    : "（上一回合" + (outcome === "timeout" ? "执行超时" : outcome === "cancelled" ? "已被用户中止" : "执行失败")
+      + "，用户指令未完成；用户要求重新运行/重试时，重跑的正是上面这条指令）" + (rawSummary ? "\n" + rawSummary : "");
   const turn = { runId: run.id, batchId, user: instruction.slice(0, 8000), assistant: summary.slice(0, 8000),
     ...(prompts.length === 1 ? { userCursor: chatCursor(prompts[0]) } : {}),
     ...(replies.length === 1 ? { replyCursor: chatCursor(replies[0]) } : {}),
@@ -7771,8 +7783,8 @@ export async function settleAgentRun(env, run, outcome, text, { attachments = []
       msg, msg, now(), run.id)
     : await prepareAgentRunUpdate(env, run).run();
   if (saved.meta?.changes === 0) return run;
-  if (run.peer_id === CLOUD_ROLE_ID && !isCronBatch(run.batch_id) && outcome === "done") {
-    await recordCloudRoleSessionTurn(env, run, attachments).catch(() => {});
+  if (run.peer_id === CLOUD_ROLE_ID && !isCronBatch(run.batch_id)) {
+    await recordCloudRoleSessionTurn(env, run, attachments, outcome).catch(() => {});
   }
   if (run.task_id) {
     const task = await qFirst(env, "SELECT * FROM tasks WHERE id = ?", run.task_id).catch(() => null);
@@ -18133,6 +18145,40 @@ const workerRoutes = {
         hop: Number(body.hop || 0),
         kind: literal ? "chat" : body.kind,
         clientId, attachments, quoteId: body.quoteId, literal, conversationId,
+      });
+      if (out.error) return json(out, out.status || 400);
+      return json({ message: out.message, tasks: out.tasks.map((t) => ({ id: t.id, peerId: t.peerId, kind: t.kind, status: t.status, batchId: t.batchId })) });
+    }
+    // Re-run a failed batch: repost the original user message (prose +
+    // structured attachments incl. terminal snapshots refreshed) as a
+    // new message through the normal dispatch pipeline.
+    if (path === "/api/messages/rerun" && request.method === "POST") {
+      const body = (await request.json().catch(() => null)) || {};
+      const batchId = String(body.batchId || body.batch_id || "");
+      if (!batchId || batchId.length > 128) return json({ error: "batch_required" }, 400);
+      const original = await qFirst(env,
+        "SELECT text, conversation_id FROM messages WHERE batch_id = ? AND sender = 'user' ORDER BY ts ASC LIMIT 1", batchId);
+      if (!original) return json({ error: "original_not_found", message: "找不到原始指令，可能已被删除。" }, 404);
+      const conversationId = normalizeConversationId(original.conversation_id || DEFAULT_CONVERSATION_ID);
+      const split = splitChatAttachments(String(original.text || ""));
+      let attachments;
+      if (split && (split.files.length || split.terminals.length)) {
+        attachments = { v: 2, files: split.files };
+        if (split.terminals.length) {
+          const sessionIds = [...new Set(split.terminals.map((item) => item.sessionId))];
+          const context = await roomFetch(env, "/internal/term-context", { conversationId, sessionIds });
+          if (!context || context.error || !Array.isArray(context.terminals) || context.terminals.length !== sessionIds.length) {
+            return json({ error: "terminal_unavailable", message: "原终端附件已结束或不可用，无法原样重新运行。" }, 403);
+          }
+          attachments.terminals = context.terminals;
+        }
+        try { attachments = normalizeChatAttachments(attachments, split.prose); }
+        catch (error) { return json({ error: "invalid_chat_attachment", message: error.message }, 400); }
+      }
+      const out = await createMessageWithTasks(env, {
+        sender: "user",
+        text: split ? split.prose : String(original.text || ""),
+        attachments, conversationId,
       });
       if (out.error) return json(out, out.status || 400);
       return json({ message: out.message, tasks: out.tasks.map((t) => ({ id: t.id, peerId: t.peerId, kind: t.kind, status: t.status, batchId: t.batchId })) });

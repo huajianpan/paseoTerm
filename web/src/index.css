@@ -280,6 +280,26 @@ body {
   overflow-wrap: normal;
 }
 
+/* 错误详情等长串字面量（单行 JSON）必须完整可见：折行而非横滚裁切，
+   行号在折行模式下无意义，一并去掉。 */
+.mesh-code-wrap .lobe-highlighter pre,
+.mesh-code-wrap .lobe-highlighter code,
+.mesh-code-wrap .lobe-highlighter .line {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mesh-code-wrap .lobe-highlighter pre { overflow-x: hidden; }
+.mesh-code-wrap .lobe-highlighter .line { padding-left: 0 !important; }
+.mesh-code-wrap .lobe-highlighter .line::before { content: none !important; }
+
+/* Feedback 错误条：长 JSON/URL 任意断行，不横向溢出气泡/卡片 */
+.mesh-feedback { min-width: 0; max-width: 100%; }
+.mesh-feedback * {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .mesh-md .lobe-highlighter code,
 .mesh-md .lobe-markdown pre > code {
   counter-reset: mesh-code-line;
@@ -828,6 +848,15 @@ body {
 .mesh-termbot-message-user { align-self: flex-end; max-width: 88%; padding: 8px 13px; border-radius: 16px 16px 4px 16px; background: #1677ff; color: #fff; }
 .mesh-termbot-tool-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .mesh-termbot-tool { border: 1px solid var(--lobe-color-border); border-radius: 12px; padding: 9px 12px; background: var(--lobe-color-bg-container); }
+.mesh-termbot-messages .mesh-md pre,
+.mesh-termbot-messages .mesh-md code,
+.mesh-termbot-messages .mesh-md .line {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mesh-termbot-messages .mesh-md .line { padding-left: 0 !important; }
+.mesh-termbot-messages .mesh-md .line::before { content: none !important; }
 .mesh-termbot-command { max-width: 100%; margin: 0; padding: 7px 10px; overflow-x: hidden; border-radius: 8px; background: #0d1117; color: #e6edf3; font: 12px/1.55 Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mesh-termbot-composer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 8px 8px 14px; border: 1px solid var(--lobe-color-border); border-radius: 18px; background: var(--lobe-color-bg-container); box-shadow: 0 2px 12px rgb(0 0 0 / 6%); }
 .mesh-termbot-composer:focus-within { border-color: var(--lobe-color-primary, #1677ff); }

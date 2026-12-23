@@ -23,8 +23,8 @@ export function Feedback({ error, message, onClose }: { error?: string; message?
   useEffect(() => { setDismissed(undefined); }, [text]);
   if (!text || dismissed === text) return null;
   const close = () => { setDismissed(text); onClose?.(); };
-  if (error) return <Alert type="error" title={error} showIcon closable onClose={close} />;
-  return <Alert type="info" title={messageText} showIcon closable onClose={close} />;
+  if (error) return <div className="mesh-feedback"><Alert type="error" title={error} showIcon closable onClose={close} /></div>;
+  return <div className="mesh-feedback"><Alert type="info" title={messageText} showIcon closable onClose={close} /></div>;
 }
 
 export function Pager({ page, count, size, onPage }: { page: number; count: number; size: number; onPage: (page: number) => void }) {

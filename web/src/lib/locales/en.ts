@@ -1608,6 +1608,7 @@ export const en: Record<string, string> = {
   "设备已启用": "Device enabled",
   "查看凭证": "View credentials",
   "查看运行详情": "View run details",
+  "重新运行": "Re-run",
   "找不到对应运行记录": "No matching run found",
   "该消息没有运行记录（未创建或已被清理）": "No run record for this message (never created or pruned)",
   "设备已删除": "Device deleted",
