@@ -1,8 +1,8 @@
-# paseoTerm
+# PaseoTerm
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
-**一句指令，多機並行。** paseoTerm 是部署在 Cloudflare 上的多裝置控制台：把電腦、伺服器、NAS、手機（Termux）透過 Paseo 或 SSH 接入同一個 Web 介面，在群聊裡讓雲端 Agent 統一調度，也能直接用網頁終端、檔案管理、服務穿透與監控。介面語言：簡中/繁中/英/日/韓/法/德/俄。
+**一句指令，多機並行。** PaseoTerm 是部署在 Cloudflare 上的多裝置控制台：把電腦、伺服器、NAS、手機（Termux）透過 Paseo 或 SSH 接入同一個 Web 介面，在群聊裡讓雲端 Agent 統一調度，也能直接用網頁終端、檔案管理、服務穿透與監控。介面語言：簡中/繁中/英/日/韓/法/德/俄。
 
 ## 功能
 - 群聊扇出：`@裝置名`、`@group:分組`、`@all` 指定目標，雲端拆解分發、逐台執行、彙總回覆。

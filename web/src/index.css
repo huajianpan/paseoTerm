@@ -34,6 +34,16 @@ body {
   flex-shrink: 0;
 }
 
+/* 列表行 hover：整行浅灰底（主题变量，深浅色都适配），移出恢复。
+   行内已有选中底色（inline background）时 inline 优先，不被 hover 覆盖。 */
+.mesh-hover-row {
+  transition: background-color 0.15s ease;
+}
+
+.mesh-hover-row:hover {
+  background-color: var(--lobe-color-fill-secondary, rgba(127, 127, 127, 0.1));
+}
+
 /* main 已改为全宽零内边距；每个路由页在自己的内容层补边距，避免卡片/标题贴边。 */
 .mesh-page-pad {
   width: 100%;

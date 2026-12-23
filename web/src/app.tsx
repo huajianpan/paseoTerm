@@ -187,7 +187,7 @@ export function App() {
 
   const brand = (
     <ConsoleBrand
-      title="paseoTerm"
+      title="PaseoTerm"
       logo={(
         <Block variant="filled" align="center" justify="center" width={32} height={32} style={{ borderRadius: 8, flexShrink: 0 }}>
           <SquareTerminal size={18} aria-hidden="true" />
@@ -241,7 +241,7 @@ export function App() {
       >
         <Flexbox gap={16}>
           <Flexbox horizontal align="center" justify="space-between">
-            <Text as="h1" fontSize={22} strong style={{ margin: 0 }}>{t("登录 paseoTerm")}</Text>
+            <Text as="h1" fontSize={22} strong style={{ margin: 0 }}>{t("登录 PaseoTerm")}</Text>
             <Flexbox horizontal align="center" gap={8}>
               <LangToggle />
               <ThemeToggle />

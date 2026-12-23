@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SESSION_EXPIRED } from "@/lib/api";
+import { onBus } from "@/lib/event-bus";
 import i18n from "@/lib/i18n";
 
 export type PeerChannel = {
@@ -81,6 +82,8 @@ export function usePeers() {
   const [revision, setRevision] = useState(0);
   const pending = useRef<AbortController | null>(null);
   const refresh = useCallback(() => setRevision((previous) => previous + 1), []);
+
+  useEffect(() => onBus("peers:changed", refresh), [refresh]);
 
   useEffect(() => {
     function expire() {

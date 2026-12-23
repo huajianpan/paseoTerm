@@ -1,8 +1,8 @@
-# paseoTerm
+# PaseoTerm
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
-**Une instruction, plusieurs machines en parallèle.** paseoTerm est une console multi-appareils hébergée sur Cloudflare : connectez PC, serveurs, NAS ou téléphone (Termux) via Paseo ou SSH dans une seule interface web, pilotez un agent cloud depuis le chat de groupe, ou utilisez directement terminal web, fichiers, tunnel de services et supervision. Langues UI : chinois simplifié/traditionnel, anglais, japonais, coréen, français, allemand, russe.
+**Une instruction, plusieurs machines en parallèle.** PaseoTerm est une console multi-appareils hébergée sur Cloudflare : connectez PC, serveurs, NAS ou téléphone (Termux) via Paseo ou SSH dans une seule interface web, pilotez un agent cloud depuis le chat de groupe, ou utilisez directement terminal web, fichiers, tunnel de services et supervision. Langues UI : chinois simplifié/traditionnel, anglais, japonais, coréen, français, allemand, russe.
 
 ## Fonctionnalités
 - Diffusion en chat de groupe : `@appareil`, `@group:nom`, `@all` ; le cloud décompose, exécute par appareil et résume.

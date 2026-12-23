@@ -11,7 +11,7 @@ const hopHeaders = ["connection", "keep-alive", "proxy-connection", "proxy-authe
 export function svcError(status, title, detail, code = "") {
   const headers = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
   if (code) headers["x-mesh-error-code"] = code;
-  return new Response(`<!doctype html><html lang="zh"${code ? ` data-error-code="${code}"` : ""}><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${detail}</p><p><a href="/">返回 paseoTerm</a></p></main></html>`, {
+  return new Response(`<!doctype html><html lang="zh"${code ? ` data-error-code="${code}"` : ""}><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${detail}</p><p><a href="/">返回 PaseoTerm</a></p></main></html>`, {
     status, headers,
   });
 }
@@ -43,7 +43,7 @@ function meshCookie(name) {
   return new RegExp(`^(mesh_token|__Host-mesh_v2_session|cf_authorization|${session}|${parent})$`, "i").test(name.trim());
 }
 
-function requestHeaders(request, port, meshToken) {
+function requestHeaders(request, port, meshToken, upstreamHost = "127.0.0.1", upstreamScheme = "http") {
   const headers = new Headers(request.headers);
   stripHopHeaders(headers);
   for (const name of [...headers.keys()]) {
@@ -55,8 +55,8 @@ function requestHeaders(request, port, meshToken) {
     .filter((part) => part.includes("=") && !meshCookie(part.slice(0, part.indexOf("="))));
   if (cookies.length) headers.set("cookie", cookies.join("; "));
   else headers.delete("cookie");
-  const upstream = `127.0.0.1:${port}`;
-  if (headers.get("origin") === new URL(request.url).origin) headers.set("origin", `http://${upstream}`);
+  const upstream = `${upstreamHost.includes(":") && !upstreamHost.startsWith("[") ? `[${upstreamHost}]` : upstreamHost}:${port}`;
+  if (headers.get("origin") === new URL(request.url).origin) headers.set("origin", `${upstreamScheme}://${upstream}`);
   headers.set("host", upstream);
   headers.set("accept-encoding", "identity");
   return headers;
@@ -77,8 +77,9 @@ export function rewriteSvcLocation(value, route, path = "/") {
   try {
     const target = new URL(value, `http://127.0.0.1:${route.port}${path}`);
     const effectivePort = Number(target.port || (target.protocol === "https:" ? 443 : 80));
+    const upstreamNames = ["127.0.0.1", "localhost", "[::1]", route.upstreamHost].filter(Boolean).map((h) => String(h).toLowerCase());
     if (/^https?:$/.test(target.protocol) && !target.username && !target.password && effectivePort === route.port
-      && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)) {
+      && upstreamNames.includes(target.hostname.toLowerCase())) {
       return scopedPath(target.pathname, route.prefix) + target.search + target.hash;
     }
   } catch { /* invalid location */ }
@@ -514,10 +515,10 @@ function acceptSvcWebSocket(reader, stream, finish, response, handshake, headers
 
 class SvcTimeout extends Error {}
 
-export async function proxySvc(request, route, stream, releaseTunnel, meshToken) {
+export async function proxySvc(request, route, stream, releaseTunnel, meshToken, directUpstream = null) {
   const ws = request.headers.get("upgrade")?.toLowerCase() === "websocket";
   const target = requestTarget(new URL(request.url), route, meshToken);
-  const headers = requestHeaders(request, route.port, meshToken);
+  const headers = requestHeaders(request, route.port, meshToken, directUpstream?.host || "127.0.0.1", directUpstream?.scheme || "http");
   const upload = ws ? null : request.body?.getReader();
   let controller;
   let ended = false;
@@ -584,4 +585,82 @@ export async function proxySvc(request, route, stream, releaseTunnel, meshToken)
   } finally {
     clearTimeout(timer);
   }
+}
+
+// SSH-only devices: the device is publicly reachable (adding it proved
+// the Worker can reach its SSH port), so service traffic goes straight
+// to http(s)://<ssh-host>:<service-port> with the same header/cookie/
+// location/base rewriting and auth context as the Paseo tunnel path.
+// No SSH connection is opened for forwarding.
+export function validUpstreamHost(host) {
+  const value = String(host || "").trim();
+  if (!value || value.length > 253 || /[@/?#\\\s]/.test(value)) return "";
+  if (/^\[[0-9a-fA-F:]+\]$/.test(value)) return value.slice(1, -1);
+  if (/^[0-9a-fA-F]*:[0-9a-fA-F:]+$/.test(value)) return value; // bare IPv6
+  return /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(value) ? value : "";
+}
+
+export async function proxySvcDirect(request, route, host, scheme, meshToken) {
+  const upstreamHost = validUpstreamHost(host);
+  if (!upstreamHost) return svcError(502, "SSH 主机地址无效", "该设备的 SSH 主机地址无法用于直连转发，请检查设备配置。", "direct_host_invalid");
+  const upstreamScheme = scheme === "https" ? "https" : "http";
+  const address = upstreamHost.includes(":") ? `[${upstreamHost}]` : upstreamHost;
+  // fetch() to a bare IP is rejected by Cloudflare (error 1003), so
+  // speak HTTP over a raw TCP socket and reuse the tunnel proxy
+  // (header/cookie/location/base rewriting + WebSocket framing).
+  let socket;
+  try {
+    const { connect } = await import("cloudflare:sockets");
+    socket = connect(
+      { hostname: upstreamHost, port: route.port },
+      { secureTransport: upstreamScheme === "https" ? "on" : "off", allowHalfOpen: false },
+    );
+    await Promise.race([
+      socket.opened,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("direct connect timeout")), 10000)),
+    ]);
+  } catch (error) {
+    try { await socket?.close(); } catch { /* already closed */ }
+    const message = String(error?.message || error || "");
+    if (/timeout/i.test(message)) {
+      return svcError(504, "直连服务超时", `连接 ${address}:${route.port} 超时。SSH 设备走公网直连转发，请确认该服务端口已做公网映射且服务正在监听。`, "direct_timeout");
+    }
+    if (/certificate|tls|ssl|handshake/i.test(message)) {
+      return svcError(502, "目标服务证书校验失败", `直连 ${address}:${route.port} 的 HTTPS 证书无法校验（自签或过期证书不受支持）。请为服务配置受信任证书，或改用 HTTP 端口。`, "direct_tls_failed");
+    }
+    return svcError(502, "无法直连服务端口", `连接 ${address}:${route.port} 失败。SSH 设备走公网直连转发：请确认服务正在监听该端口、端口已做公网映射/防火墙放行，且协议（HTTP/HTTPS）正确。`, "direct_connect_failed");
+  }
+  const writer = socket.writable.getWriter();
+  let pending = 0;
+  let consumedWaiters = [];
+  const stream = {
+    noteConsumed(bytes) {
+      pending -= bytes;
+      const waiters = consumedWaiters;
+      consumedWaiters = [];
+      for (const wake of waiters) wake();
+    },
+    async write(bytes) { await writer.write(bytes); },
+    close() { void writer.close().catch(() => {}); void socket.close().catch(() => {}); },
+    listen({ onData, onEnd, onClose }) {
+      void (async () => {
+        const reader = socket.readable.getReader();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) { onEnd(); return; }
+            if (!value?.length) continue;
+            pending += value.length;
+            onData(value);
+            while (pending > 4 * 1024 * 1024) {
+              await new Promise((resolve) => consumedWaiters.push(resolve));
+            }
+          }
+        } catch (error) {
+          onClose(TunnelCloseReason.Reset, String(error?.message || error || "direct socket closed"));
+        }
+      })();
+    },
+  };
+  return proxySvc(request, { ...route, upstreamHost }, stream, () => {}, meshToken, { host: upstreamHost, scheme: upstreamScheme });
 }

@@ -18,7 +18,7 @@ export function SessionForm({ onSignedIn }: { onSignedIn: () => void }) {
     const form = event.currentTarget;
     const token = String(new FormData(form).get("token") ?? "").trim();
     if (!token) {
-      setError(t("请输入 paseoTerm 令牌"));
+      setError(t("请输入 PaseoTerm 令牌"));
       return;
     }
     setError("");
@@ -55,9 +55,9 @@ export function SessionForm({ onSignedIn }: { onSignedIn: () => void }) {
     <form onSubmit={signIn}>
       <Flexbox gap={8}>
         <label htmlFor={inputId}>
-          <Text type="secondary" fontSize={12}>{t("输入现有 paseoTerm 令牌以访问控制台。")}</Text>
+          <Text type="secondary" fontSize={12}>{t("输入现有 PaseoTerm 令牌以访问控制台。")}</Text>
         </label>
-        <InputPassword id={inputId} name="token" autoComplete="off" placeholder={t("paseoTerm 令牌")} required disabled={pending} />
+        <InputPassword id={inputId} name="token" autoComplete="off" placeholder={t("PaseoTerm 令牌")} required disabled={pending} />
         {error && <Alert type="error" title={error} showIcon />}
         <Button type="primary" htmlType="submit" block loading={pending} disabled={pending}>
           {pending ? t("正在登录…") : t("登录")}
@@ -120,7 +120,7 @@ export function PeerPanel({ state, refresh }: ReturnType<typeof usePeers>) {
           <>
             <Flexbox as="ul" gap={2} style={{ margin: 0, padding: 0, listStyle: "none" }}>
               {listed.slice(currentPage * 30, (currentPage + 1) * 30).map((peer) => (
-                <Flexbox as="li" horizontal key={peer.serverId} align="center" gap={8} paddingBlock={3} paddingInline={6} style={{ borderRadius: 8 }}>
+                <Flexbox as="li" horizontal key={peer.serverId} align="center" gap={8} paddingBlock={3} paddingInline={6} className="mesh-hover-row" style={{ borderRadius: 8 }}>
                   <Monitor size={15} style={{ flexShrink: 0, opacity: 0.55 }} aria-hidden="true" />
                   <span title={`${peer.name} · @${peer.atName}`} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13 }}>
                     <span style={{ fontWeight: 500 }}>{peer.name}</span>

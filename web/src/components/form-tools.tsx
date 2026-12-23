@@ -55,9 +55,9 @@ export function Field({ label, htmlFor, help, children }: { label: string; htmlF
   );
 }
 
-export function Choice({ id, label, value, onChange, options, disabled, placeholder }: {
+export function Choice({ id, label, value, onChange, options, disabled, placeholder, searchable }: {
   id?: string; label?: string; value: string; onChange: (value: string) => void; options: Option[];
-  disabled?: boolean; name?: string; placeholder?: string;
+  disabled?: boolean; name?: string; placeholder?: string; searchable?: boolean;
 }) {
   return (
     <Select
@@ -65,6 +65,8 @@ export function Choice({ id, label, value, onChange, options, disabled, placehol
       aria-label={label}
       disabled={disabled}
       placeholder={placeholder}
+      showSearch={searchable}
+      listHeight={320}
       style={{ width: "100%" }}
       value={value === "" ? EMPTY : value}
       onChange={(next) => onChange(next === EMPTY || next == null ? "" : String(next))}

@@ -10,7 +10,7 @@ const MAX_ROWS = 100_000;
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const ERRORS = {
   invalid_backup: "备份格式无效或文件已损坏。",
-  unsupported_version: "此备份的版本不受支持，请使用支持该版本的 paseoTerm 控制台。",
+  unsupported_version: "此备份的版本不受支持，请使用支持该版本的 PaseoTerm 控制台。",
   integrity_failed: "口令不正确，或备份文件已损坏。",
   invalid_content: "备份内容包含无效或重复的配置，未写入任何数据。",
   too_large: "备份超过大小上限或配置条数超过上限。",
@@ -508,7 +508,7 @@ export async function backupFetch(request, url, db, ops) {
   if (!["export", "preview", "import"].includes(action)) return reply({ error: "not_found" }, 404);
   if (request.method !== "POST") return reply({ error: "method_not_allowed" }, 405);
   const origin = request.headers.get("origin");
-  if (origin && origin !== url.origin) return reply({ error: "origin_mismatch", message: "请在 paseoTerm 控制台内使用备份功能。" }, 403);
+  if (origin && origin !== url.origin) return reply({ error: "origin_mismatch", message: "请在 PaseoTerm 控制台内使用备份功能。" }, 403);
   let counts;
   try {
     const input = await readRequest(request);

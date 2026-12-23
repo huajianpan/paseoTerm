@@ -7,9 +7,11 @@ import { Choice, Field } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
 import { Feedback, PageHeading, Pager, timestamp } from "@/components/page-tools";
 import { PeerLabel } from "@/components/device-picker";
+import { PeerOnlineDot } from "@/components/peer-online-dot";
 import type { Peer } from "@/hooks/use-peers";
 import { usePageActive, usePagePolling } from "@/hooks/use-page-active";
 import { useAction, useResource } from "@/hooks/use-resource";
+import { useBusRefresh } from "@/hooks/use-bus-refresh";
 import { api } from "@/lib/api";
 
 type Thresholds = { cpu: number; mem: number; disk: number };
@@ -141,7 +143,7 @@ function Sparkline({ series }: { series: Sample[] }) {
   );
 }
 
-function PeerCard({ item, thresholds }: { item: PeerMonitor; thresholds: Thresholds }) {
+function PeerCard({ item, thresholds, peer }: { item: PeerMonitor; thresholds: Thresholds; peer?: Peer }) {
   const { t } = useTranslation();
   const latest = item.latest;
   return (
@@ -151,6 +153,7 @@ function PeerCard({ item, thresholds }: { item: PeerMonitor; thresholds: Thresho
           <Flexbox horizontal align="center" gap={8} style={{ minWidth: 0 }}>
             <Text strong fontSize={15}>{item.name}</Text>
             <Text type="secondary" fontSize={12}>@{item.atName}</Text>
+            <PeerOnlineDot peer={peer} online={item.online} />
           </Flexbox>
           <Tag color={item.online ? "green" : "default"}>{item.online ? t("在线") : t("离线")}</Tag>
         </Flexbox>
@@ -296,6 +299,7 @@ export default function MonitorPage({ peers }: { peers: Peer[] }) {
   const data = overview.data;
 
   usePagePolling(overview.reload, 30_000);
+  useBusRefresh(["peers:changed"], overview.reload);
 
   useEffect(() => {
     if (!spinning) return;
@@ -334,7 +338,7 @@ export default function MonitorPage({ peers }: { peers: Peer[] }) {
             </Block>
           ) : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(330px, 100%), 1fr))", gap: 12 }}>
-              {data.peers.map((item) => <PeerCard key={item.peerId} item={item} thresholds={data.config.thresholds} />)}
+              {data.peers.map((item) => <PeerCard key={item.peerId} item={item} thresholds={data.config.thresholds} peer={peers.find((peer) => peer.serverId === item.peerId)} />)}
             </div>
           )}
           <Block variant="outlined" padding={14}>

@@ -569,7 +569,7 @@ export class CronJobs {
       const response = await fetch(url, {
         method: ["POST", "PUT"].includes(input?.webhookMethod) ? input.webhookMethod : config.webhookMethod,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ type: "monitor_test", at: Date.now(), text: "paseoTerm 监控预警回调测试" }),
+        body: JSON.stringify({ type: "monitor_test", at: Date.now(), text: "PaseoTerm 监控预警回调测试" }),
       });
       return { ok: response.ok, http: response.status };
     } catch { return { ok: false, http: 0 }; }

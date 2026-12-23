@@ -4,6 +4,16 @@ import type { Peer, PeerChannel } from "@/hooks/use-peers";
 
 export type PeerOnlineState = "both" | "paseo" | "ssh" | "online" | "offline";
 
+// SSH-only = has an SSH channel but no enabled Paseo channel (legacy
+// adapter peers have no channels and count as Paseo-capable). Paseo-only
+// features (service tunnel entries, preview hash) hide/disable for these.
+export function isSshOnlyPeer(peer?: Pick<Peer, "kind" | "channels" | "cloud"> | null): boolean {
+  if (!peer) return false;
+  if (peer.channels?.paseo?.enabled) return false;
+  if (peer.channels?.ssh) return true;
+  return peer.kind === "ssh" || peer.cloud?.kind === "ssh";
+}
+
 export function peerOnlineState(peer?: Pick<Peer, "online" | "channels"> | null, online?: boolean): PeerOnlineState {
   const channelOnline = (channel?: PeerChannel) => !!channel && channel.enabled !== false && !!channel.online;
   const paseo = channelOnline(peer?.channels?.paseo);

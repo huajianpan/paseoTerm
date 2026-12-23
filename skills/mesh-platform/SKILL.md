@@ -1,6 +1,6 @@
 ---
 name: mesh-platform
-description: Use paseoTerm cloud Agent tools for peer routing, command fan-out, remote files, scheduling, backups, service ports, and read-only conversation, monitoring, and D1 usage queries.
+description: Use PaseoTerm cloud Agent tools for peer routing, command fan-out, remote files, scheduling, backups, service ports and preview-hash mappings, and read-only conversation, monitoring, and D1 usage queries.
 ---
 
 # paseoTerm 平台操作手册
@@ -17,7 +17,7 @@ Agent 通过云端工具操作 paseoTerm。先查手册确认工具、参数和�
 - **审批** 有 `plan`（只读规划）、`ask`（命令和文件写入逐次审批）、`auto`（按配置的风险阈值自动执行）、`bypass`（直接执行允许的操作）四种模式。严重风险平台操作始终要求手打确认。硬拦截适用于全部模式。
 - **CRONMOD**：平台定时任务，复用 `cron_jobs`、`cron_runs` 和现有 `/api/cron` API；每个定义可指向一个或多个真实 peer。定时 Agent 任务由云端 run 承接，peer 作为本轮目标范围参数；命令任务仍走既有命令通道。
 - **BACKUPMOD**：平台配置的加密导出和恢复。备份不包含配对凭证、私钥、Agent 会话、聊天记录、运行记录或客户机文件。
-- **服务隧道**：端口免登记——登录用户经 `/svc/:peerId/:port/...` 或 `<设备slug>-<端口>.<域名池域名>` 可直达任意监听端口；未登录访客只能打开被标为公开的端口（端口标记、设备覆盖、全局默认三层解析）。默认域名池为 `example.com`、`svc.example.com`，每项端口标记可用 `allowedDomains` 限定允许的池域名。Paseo peer 需支持服务隧道的 daemon；SSH peer 经 SSH 主机直连地址打开。
+- **服务隧道（三种打开方式）**：端口免登记。①路径 `/svc/:peerId/:port/...` 零配置；②服务子域 `<设备slug>-<端口>.<域名池域名>` 根路径打开，需通配域名；③预览 hash `<hash>.<平台主域名>`，把 Cloudflare Pages 部署版本号地址映射到设备服务端口，根路径打开、无需外部域名 DNS，登录 Cookie 按父域名共享、私密服务免换票，需在设置开总开关（默认关），没有启用映射的 hash 打开平台面板。未登录访客只能打开被标为公开的端口（端口标记、设备覆盖、全局默认三层解析）。默认域名池为 `example.com`、`svc.example.com`，每项端口标记可用 `allowedDomains` 限定允许的池域名。Paseo peer 需支持服务隧道的 daemon；SSH peer 由 Worker 直连其主机:服务端口转发（不新建 SSH 连接），三种入口一致，服务端口需公网映射，自签 HTTPS 证书会校验失败；双通道优先 Paseo 隧道、不可用时降级 SSH 直连。
 
 ## 会话、片段与 Agent 文档
 
@@ -157,7 +157,7 @@ ping 类任务未给目标或次数时使用命令 `ping -c 3 -W 2 1.1.1.1`。�
 
 ### `platform_service`
 
-`list` 查询已有端口标记、允许域名与生成的子域链接。其余动作提供 `peerId`。`add` 为端口创建标记，需要 `name`（最多 64 字符）、整数 `port`（1–65535）和入口 `path`（根路径用 `/`），可选 `allowedDomains`（域名数组，取自当前域名池；省略或 `null` = 全部池域名，`[]` = 仅保留 `/svc`），可见性由操作者单独设置。`probe` 探测隧道能力和监听端口，查看 `error` 或 `probeError` 判断探测是否失败。`delete` 按 `name` 移除标记，之后可见性按其他标记、设备覆盖与全局默认解析，登录用户仍可直达。目标在名册内不可用、字段无效、重名分别返回 `peer_unknown`、`bad_args`、`service_name_exists`。删除为严重风险操作，须明确确认。
+`list` 查询已有端口标记、允许域名、生成的子域链接与预览 hash 映射。`preview_hash_list` 只读列出预览 hash 映射与总开关状态。`preview_hash_add` 按 `hash` 创建映射：给 `peerId`+`name` 关联已有服务记录（双向 id 关联，端口跟随服务、改 hash 服务侧自动看到），或 `peerId`+`port` 手动绑定；只给 `hash` 建未完成记录提前录入、不能启用，后续在服务菜单选择关联补齐。同一 hash 同时只能一条启用，启用新记录自动停用旧的；总开关关闭时映射不生效，提醒用户到「设置 → 系统设置 → 服务访问 → 预览hash域名」开启。hash 来自 Pages 部署版本号，用户可在该页签配置一次 Cloudflare API Token 后弹窗拉取部署记录复选添加；提醒只给最小权限（自定义令牌只加 Account → Cloudflare Pages → Read、账号资源限定当前账号，不用 Global API Key、不给编辑/部署权限），Token 只由用户在设置界面填写，绝不经聊天或工具参数传递。其余动作提供 `peerId`。`add` 为端口创建标记，需要 `name`（最多 64 字符）、整数 `port`（1–65535）和入口 `path`（根路径用 `/`），可选 `allowedDomains`（域名数组，取自当前域名池；省略或 `null` = 全部池域名，`[]` = 仅保留 `/svc`），可见性由操作者单独设置。`probe` 探测隧道能力和监听端口，查看 `error` 或 `probeError` 判断探测是否失败。`delete` 按 `name` 移除标记，之后可见性按其他标记、设备覆盖与全局默认解析，登录用户仍可直达。目标在名册内不可用、字段无效、重名分别返回 `peer_unknown`、`bad_args`、`service_name_exists`。删除为严重风险操作，须明确确认。
 
 ### `platform_backup`
 
@@ -175,9 +175,10 @@ ping 类任务未给目标或次数时使用命令 `ping -c 3 -W 2 1.1.1.1`。�
 - `POST /api/peers` 创建普通 Adapter peer，JSON 字段 `serverId`（`srv_` 前缀）、`atName`、`name`、`relay`、`providers`、`groups`、`note`。重复 id/提及名返回 409；云端保留名不可创建。
 - `POST /api/clients/paseo` 与 `POST /api/clients/ssh` 建立云端直连 peer。凭证通过登录态 API 加密存入专用表；不要将配对材料或 SSH 凭据写入日志/聊天。`PATCH /api/peers/:id` 更新已有 peer 设置；`DELETE /api/peers/:id` 删除名册项、直连配置和该 peer 会话，属于不可逆操作，必须先确认。
 - `GET /api/peers/:id/services` → `{services:[...],candidates:[...],svcSettings:{serviceDomains,platformDomain},tunnelSupported,...}`；每项服务含 `allowedDomains` 和 `subdomainLinks`。`POST/PATCH` 服务字段可带 `allowedDomains`：省略或 `null` = 全部池域名，`[]` = 仅 `/svc`；名称冲突 409，`DELETE /api/peers/:id/services?name=...` 删除。`GET/PUT /api/services/settings` 管理 `serviceDomains` 与 `platformDomain`，空池或空平台域禁用子域入口。`POST /api/peers/:id/services/probe` 探测，返回能力或 409/503。真实 peer 不存在为 404。
-- 服务入口为 `/svc/:peerId/:port/...` 或服务子域；应从控制台生成的链接打开，不自行拼接含令牌 URL。Paseo 隧道依赖 daemon 支持，SSH 走已配置的 SSH 连接。
+- 服务入口为 `/svc/:peerId/:port/...`、服务子域或预览 hash `<hash>.<平台主域名>`；应从控制台生成的链接打开，不自行拼接含令牌 URL。Paseo 隧道依赖 daemon 支持，SSH 由 Worker 直连主机:服务端口（端口需公网可达）。
+- 预览 hash API：`GET /api/preview-hash` → `{enabled,platformDomain,mappings,cf}`（cf 只含掩码）；`PUT /api/preview-hash` `{enabled}` 开关总开关；`POST /api/preview-hash` / `PATCH /api/preview-hash/:id` 建/改映射（`hash` 必填，`serviceId` 关联服务记录或 `peerId`+`port` 手动绑定，只填 hash 为未完成记录且强制禁用）；`DELETE /api/preview-hash/:id` 删除并解除服务关联；`POST /api/preview-hash/import` `{hashes:[...]}` 批量提前录入；`PUT /api/preview-hash/cf-config` 配置 CF 账号/项目/Token（Token 只存服务端）；`GET /api/preview-hash/deployments?page=&per_page=` 服务端带 Token 拉 Pages 部署记录分页。Agent 无登录态时用 `platform_service` 的 `preview_hash_list` / `preview_hash_add`，不要用 `http_fetch` 调这些接口。
 
-私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.svc.example.com` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台自身登录 Cookie 保持 host-only；服务会话 8 小时。
+私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example.com 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.svc.example.com` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台登录 Cookie `mesh_session` 在平台主域名下以 `Domain=.<平台主域名>` 种下，自身与预览 hash 子域共享，私密 hash 服务免换票；服务会话 8 小时。
 
 Cookie 是 API 客户端主口径：先 `POST /api/login` 保存 Cookie jar，再访问 `*.example.com` 服务子域。Bearer 是平台级备选，泄露面等同平台登录态，不要写死进程序；每端口独立令牌列为后续可选。示例和代理部署见仓库 README。`mesh_svc` 不能调用平台 API；直连 `workers.dev` 伪造 `x-forwarded-host` 只会改变路由目标，不会放宽鉴权。
 

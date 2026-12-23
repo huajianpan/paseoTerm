@@ -59,7 +59,7 @@ export function PlatformPanel() {
         </Flexbox>
       </Block>
       <Feedback error={result.error} message={result.message} />
-      {confirmClear && <ConfirmAction title={t("清除离线缓存")} description={t("清除 paseoTerm 的离线壳缓存，注销 Service Worker 并重新加载当前页面。")}
+      {confirmClear && <ConfirmAction title={t("清除离线缓存")} description={t("清除 PaseoTerm 的离线壳缓存，注销 Service Worker 并重新加载当前页面。")}
         label={t("清除并重新加载")} action={clearPwa} onClose={() => setConfirmClear(false)} />}
     </Flexbox>
   );

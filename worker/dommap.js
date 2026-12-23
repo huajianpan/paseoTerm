@@ -1,4 +1,4 @@
-export const DEFAULT_SERVICE_DOMAINS = Object.freeze(["paseoterm.dpdns.org"]);
+export const DEFAULT_SERVICE_DOMAINS = Object.freeze(["svc.example.com"]);
 export const DEFAULT_PLATFORM_DOMAIN = "paseoterm.example.pages.dev";
 export const SVC_TICKET_TTL_MS = 60_000;
 export const SVC_SESSION_MAX_AGE = 8 * 60 * 60;

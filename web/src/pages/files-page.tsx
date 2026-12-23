@@ -1012,7 +1012,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                     onClick: () => switchPeer(item.serverId),
                   }))}>
                     <Button htmlType="button" size="small" variant="ghost" style={{ paddingInline: 6, minHeight: 36, fontSize: 15 }} title={t("切换设备")} aria-label={t("切换设备")}>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>@{peer.atName}<ChevronDown size={14} aria-hidden="true" /></span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>@{peer.atName}<PeerOnlineDot peer={peer} /><ChevronDown size={14} aria-hidden="true" /></span>
                     </Button>
                   </DropdownMenu>
                   {sep === "/" && cwd && cwd !== rootPath(cwd, sep) && (
@@ -1129,7 +1129,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                     const dir = isDirectory(entry);
                     const ref = { ...entry, peerId: peer.serverId, path };
                     return (
-                      <div key={path} draggable data-fmpath={path} className={isCutPath(peer.serverId, path) ? "mesh-fm-cut" : undefined}
+                      <div key={path} draggable data-fmpath={path} className={isCutPath(peer.serverId, path) ? "mesh-fm-cut mesh-hover-row" : "mesh-hover-row"}
                         onDragStart={(event) => { dragItem.current = ref; event.dataTransfer.effectAllowed = "copyMove"; event.dataTransfer.setData("application/x-mesh-file", JSON.stringify(dragItem.current)); }}
                         onDragEnd={() => { dragItem.current = undefined; }}
                         onDragOver={(event) => { if (!dragItem.current) return; event.preventDefault(); }}

@@ -9,6 +9,7 @@ import { Feedback, PageHeading, Pager, timestamp } from "@/components/page-tools
 import type { Peer } from "@/hooks/use-peers";
 import { useAction } from "@/hooks/use-resource";
 import { api } from "@/lib/api";
+import { emitBus } from "@/lib/event-bus";
 import { uiMessage, type UiMessage } from "@/lib/message";
 
 function pairingInfo(text: string) {
@@ -207,7 +208,7 @@ export function DevicePanel({ peers, refresh }: { peers: Peer[]; refresh: () => 
   const filtered = peers.filter((peer) => `${peer.name} @${peer.atName} ${peer.serverId}`.toLowerCase().includes(filter.trim().toLowerCase()));
   const displayed = Math.min(page, Math.max(0, Math.ceil(filtered.length / 20) - 1));
 
-  function saved(text: UiMessage) { setMessage(text); refresh(); }
+  function saved(text: UiMessage) { setMessage(text); emitBus("peers:changed"); }
 
   return (
     <Flexbox gap={12}>

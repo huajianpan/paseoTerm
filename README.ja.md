@@ -1,8 +1,8 @@
-# paseoTerm
+# PaseoTerm
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
-**一つの指示で、複数マシンを並行実行。** paseoTerm は Cloudflare 上で動くマルチデバイスコンソールです。PC・サーバー・NAS・スマホ（Termux）を Paseo または SSH で一つの Web UI に接続し、グループチャットからクラウド Agent に一括指示したり、Web ターミナル・ファイル管理・サービス公開・監視を直接使えます。UI 言語：簡体字/繁体字/英語/日本語/韓国語/フランス語/ドイツ語/ロシア語。
+**一つの指示で、複数マシンを並行実行。** PaseoTerm は Cloudflare 上で動くマルチデバイスコンソールです。PC・サーバー・NAS・スマホ（Termux）を Paseo または SSH で一つの Web UI に接続し、グループチャットからクラウド Agent に一括指示したり、Web ターミナル・ファイル管理・サービス公開・監視を直接使えます。UI 言語：簡体字/繁体字/英語/日本語/韓国語/フランス語/ドイツ語/ロシア語。
 
 ## 機能
 - グループチャット扇出：`@デバイス`、`@group:名前`、`@all` で対象指定、クラウドが分解・実行・集計。

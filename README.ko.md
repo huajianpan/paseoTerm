@@ -1,8 +1,8 @@
-# paseoTerm
+# PaseoTerm
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
-**한 번의 지시로 여러 기기를 병렬 실행.** paseoTerm은 Cloudflare에서 동작하는 멀티 디바이스 콘솔입니다. PC·서버·NAS·휴대폰(Termux)을 Paseo 또는 SSH로 하나의 웹 UI에 연결하고, 그룹 채팅에서 클라우드 에이전트에게 일괄 지시하거나 웹 터미널·파일·서비스 터널·모니터링을 직접 사용할 수 있습니다. UI 언어: 간체/번체 중국어, 영어, 일본어, 한국어, 프랑스어, 독일어, 러시아어.
+**한 번의 지시로 여러 기기를 병렬 실행.** PaseoTerm은 Cloudflare에서 동작하는 멀티 디바이스 콘솔입니다. PC·서버·NAS·휴대폰(Termux)을 Paseo 또는 SSH로 하나의 웹 UI에 연결하고, 그룹 채팅에서 클라우드 에이전트에게 일괄 지시하거나 웹 터미널·파일·서비스 터널·모니터링을 직접 사용할 수 있습니다. UI 언어: 간체/번체 중국어, 영어, 일본어, 한국어, 프랑스어, 독일어, 러시아어.
 
 ## 기능
 - 그룹 채팅 팬아웃: `@기기`, `@group:이름`, `@all`로 대상 지정, 클라우드가 분해·실행·요약.
