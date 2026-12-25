@@ -55,7 +55,7 @@ export default function RunsPage({ mesh }: { mesh: Mesh }) {
         <Input aria-label={t("筛选运行记录")} placeholder={t("筛选指令、模型或运行 ID")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
         <Choice label={t("运行状态")} value={status} onChange={(next) => { setStatus(next); setPage(0); }} options={[{ value: "", label: t("全部状态") }, { value: "live", label: t("进行中") }, ...states.map((value) => ({ value, label: runState(value).label }))]} />
       </Flexbox>
-      <Feedback error={resource.error} message={resource.loading ? t("正在读取运行记录…") : undefined} />
+      <Feedback inline error={resource.error} message={resource.loading ? t("正在读取运行记录…") : undefined} />
       {!filtered.length && !resource.loading && <Text type="secondary" fontSize={14}>{t("暂无匹配的运行记录")}</Text>}
       {filtered.slice(displayed * 15, (displayed + 1) * 15).map((run) => (
         <Block key={run.id} variant="outlined" padding={12}>

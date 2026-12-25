@@ -7,6 +7,8 @@ type Connection = "idle" | "connecting" | "connected" | "reconnecting";
 export function useMesh(enabled: boolean, refreshPeers: () => void) {
   const current = useRef<WebSocket | null>(null);
   const listeners = useRef(new Set<Listener>());
+  const waiters = useRef(new Set<(ready: boolean) => void>());
+  const kickRef = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<Connection>("idle");
   const [generation, setGeneration] = useState(0);
   const [healthy, setHealthy] = useState(false);
@@ -25,6 +27,17 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
     } catch {
       return false;
     }
+  }, []);
+
+  // 操作发起时调用：已连接立即返回；未连接立刻触发重连（不等退避）并等到连上或超时
+  const waitReady = useCallback((timeoutMs = 20000) => {
+    if (current.current?.readyState === WebSocket.OPEN) return Promise.resolve(true);
+    kickRef.current?.();
+    return new Promise<boolean>((resolve) => {
+      const waiter = (ready: boolean) => { clearTimeout(timer); waiters.current.delete(waiter); resolve(ready); };
+      const timer = setTimeout(() => waiter(current.current?.readyState === WebSocket.OPEN), timeoutMs);
+      waiters.current.add(waiter);
+    });
   }, []);
 
   useEffect(() => {
@@ -76,6 +89,15 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
       backoff = Math.min(backoff * 2, 15000);
     }
 
+    kickRef.current = () => {
+      if (stopped) return;
+      const socket = current.current;
+      if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
+      clearTimeout(timer);
+      backoff = 1000;
+      connect();
+    };
+
     async function connect() {
       let socket: WebSocket;
       try {
@@ -93,6 +115,7 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
         backoff = 1000;
         setStatus("connected");
         setGeneration((previous) => previous + 1);
+        for (const waiter of [...waiters.current]) waiter(true);
         refreshVisiblePeers();
         ping();
       };
@@ -129,6 +152,8 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
       clearTimeout(timer);
       clearTimeout(peerTimer);
       clearTimeout(pongTimer);
+      kickRef.current = null;
+      for (const waiter of [...waiters.current]) waiter(false);
       const socket = current.current;
       current.current = null;
       if (socket) {
@@ -138,7 +163,7 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
     };
   }, [enabled, refreshPeers, send]);
 
-  return useMemo(() => ({ status, healthy, generation, send, subscribe }), [status, healthy, generation, send, subscribe]);
+  return useMemo(() => ({ status, healthy, generation, send, subscribe, waitReady }), [status, healthy, generation, send, subscribe, waitReady]);
 }
 
 export type Mesh = ReturnType<typeof useMesh>;

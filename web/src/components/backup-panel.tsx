@@ -169,7 +169,8 @@ export function BackupPanel({ platform, onChange }: { platform?: BackupAction; o
         },
       ]}
     />
-    <Feedback error={error} message={busy || message} />
+    <Feedback inline message={busy || undefined} />
+    <Feedback error={error} message={message} />
     </Flexbox>
   );
 }

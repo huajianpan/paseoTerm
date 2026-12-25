@@ -14,6 +14,9 @@ export type TermBotCard = {
   id: string;
   name: string;
   command?: string;
+  // Tool arguments JSON for non-terminal tools, so a waiting card can
+  // still execute after a reload (never replayed automatically).
+  args?: string;
   status: "waiting" | "sending" | "done" | "skipped" | "error";
   detail?: string;
 };

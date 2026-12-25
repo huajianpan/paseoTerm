@@ -1,7 +1,7 @@
 import { compareMessageCursor, type MessageCursor, type MessageReference } from "@/lib/chat";
 
 export type DraftSnippet = { key: string; title: string; content: string };
-export type DraftTerminal = { sessionId: string; device: string; cwd: string; status: string };
+export type DraftTerminal = { sessionId: string; device: string; cwd: string; status: string; mark?: number };
 export type ChatDraft = { text: string; snippets: DraftSnippet[]; quote?: MessageReference; terminals?: DraftTerminal[] };
 
 export const emptyChatDraft: ChatDraft = { text: "", snippets: [] };
@@ -30,7 +30,7 @@ export function readChatDraft(conversationId: string, isQueued: (id: string) => 
       ? { id: original.id, ts: original.ts, conversationId, sender: (original as MessageReference).sender.slice(0, 64), snippet: (original as MessageReference).snippet.slice(0, 220) } : undefined;
     const terminals = Array.isArray(saved.terminals) ? saved.terminals.flatMap((entry: Partial<DraftTerminal> | null) =>
       typeof entry?.sessionId === "string" && entry.sessionId.length > 0 && entry.sessionId.length <= 128
-        ? [{ sessionId: entry.sessionId, device: typeof entry.device === "string" ? entry.device.slice(0, 160) : "", cwd: typeof entry.cwd === "string" ? entry.cwd.slice(0, 8192) : "", status: typeof entry.status === "string" ? entry.status : "parked" }]
+        ? [{ sessionId: entry.sessionId, device: typeof entry.device === "string" ? entry.device.slice(0, 160) : "", cwd: typeof entry.cwd === "string" ? entry.cwd.slice(0, 8192) : "", status: typeof entry.status === "string" ? entry.status : "parked", ...(typeof entry.mark === "number" && entry.mark > 0 ? { mark: entry.mark } : {}) }]
         : []).slice(0, 8) : [];
     return { text, snippets, quote, ...(terminals.length ? { terminals } : {}) };
   } catch { return emptyChatDraft; }

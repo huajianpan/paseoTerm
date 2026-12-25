@@ -110,7 +110,7 @@ export function ConfirmAction({ title, description, action, onClose, label, dang
       <Flexbox gap={12}>
         <Text fontSize={14}>{description}</Text>
         {children}
-        <Feedback error={error} />
+        <Feedback inline error={error} />
       </Flexbox>
     </Modal>
   );

@@ -80,7 +80,7 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
     >
       <Flexbox gap={12}>
         <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>{run ? `${peerName(run.peerAt)} · ${run.model || t("默认模型")} · ${timestampFull(run.created)}` : id}</Text>
-        <Feedback error={resource.error} message={resource.loading ? t("正在读取详情…") : undefined} />
+        <Feedback inline error={resource.error} message={resource.loading ? t("正在读取详情…") : undefined} />
         {resource.error && <div><Button htmlType="button" variant="outline" size="small" loading={resource.refreshing} onClick={reload}>{t("重试")}</Button></div>}
         {run && (
           <Flexbox gap={12} style={{ minWidth: 0 }}>
@@ -130,7 +130,7 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
                 ) },
                 { key: "final", label: t("最终结果"), children: (
                   <Flexbox gap={8} style={{ minWidth: 0, paddingTop: 4 }}>
-                    <Feedback error={run.lastError} />
+                    <Feedback inline error={run.lastError} />
                     {run.finalText ? (
                       <Block variant="outlined" padding={14} style={{ minWidth: 0 }}>
                         <MeshMarkdown text={run.finalText} />

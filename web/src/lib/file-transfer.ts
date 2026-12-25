@@ -21,7 +21,7 @@ export function decodeBytes(text: string) {
 
 export type UploadResult = { status: string; error?: string; path?: string };
 
-export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe">, file: File, targets: string[], options: {
+export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe"> & { waitReady?: Mesh["waitReady"] }, file: File, targets: string[], options: {
   signal?: AbortSignal;
   progress?: (sent: number) => void;
   transferId?: string;
@@ -100,7 +100,13 @@ export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe">, file: File, t
     const timer = setTimeout(() => finish(i18n.t("传输超时")), TRANSFER_TIMEOUT);
     options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) cancel();
-    else if (!targets.length || !mesh.send({ type: "file_begin", transferId, mode: "upload", name: file.name, size: file.size, targets, ...options.destination, idemKeys: options.idemKeys })) finish(i18n.t("WebSocket 未连接"));
+    else if (!targets.length) finish(i18n.t("WebSocket 未连接"));
+    else void (async () => {
+      const frame = { type: "file_begin", transferId, mode: "upload", name: file.name, size: file.size, targets, ...options.destination, idemKeys: options.idemKeys };
+      if (mesh.send(frame)) return;
+      if (mesh.waitReady && await mesh.waitReady() && mesh.send(frame)) return;
+      finish(i18n.t("WebSocket 未连接（重连超时）"));
+    })();
   });
 }
 

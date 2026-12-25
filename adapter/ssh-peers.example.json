@@ -1,1 +1,1 @@
-[{"host":"192.0.2.9","identityFile":"/home/you/.ssh/id_ed25519","name":"nas","port":22,"sandboxDir":"~/paseo-mesh-files","user":"root"},{"host":"oldbox.example.com","name":"oldbox","password":"REPLACE-ME-fake-password","port":2222,"user":"deploy"}]
+[{"host":"192.168.1.9","identityFile":"/home/you/.ssh/id_ed25519","name":"nas","port":22,"sandboxDir":"~/paseo-mesh-files","user":"root"},{"host":"oldbox.example.com","name":"oldbox","password":"REPLACE-ME-fake-password","port":2222,"user":"deploy"}]

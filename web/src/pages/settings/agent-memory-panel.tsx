@@ -59,7 +59,8 @@ export function AgentMemoryPanel() {
           <Button htmlType="button" variant="outline" size="small" loading={resource.refreshing} style={{ marginLeft: "auto" }} onClick={resource.reload}>{t("刷新记忆")}</Button>
         </Flexbox>
         <Text type="secondary" fontSize={14}>{t("查看、编辑和删除云端 Agent 保存的记忆。")}</Text>
-        <Feedback error={resource.error || editAction.error} message={message} />
+        <Feedback inline error={resource.error} />
+        <Feedback error={editAction.error} message={message} />
         {!notes.length && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("MEMORY.md 暂无记忆；Agent 写入后会显示在这里。")}</Text>}
         {notes.slice(displayed * 20, (displayed + 1) * 20).map((note) => (
           <Block key={note.key} variant="outlined" padding={12}>
@@ -104,7 +105,7 @@ export function AgentMemoryPanel() {
                 )}
               </Flexbox>
             </Field>
-            <Feedback error={editAction.error} />
+            <Feedback inline error={editAction.error} />
           </Flexbox>
         )}
       </Modal>

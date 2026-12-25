@@ -204,14 +204,14 @@ console.log("== helpers: parseBridgePeers / loadHostsMap / makePaseo ==");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mesh-hosts-"));
   const hp = path.join(dir, "hosts.json");
   fs.writeFileSync(hp, JSON.stringify([
-    { serverId: "srv_o8CtnstfictY", status: "online", lastOnlineAt: "2026-11-20T05:36:38.121Z", connection: "test-conn-A" },
-    { serverId: "srv_iKia7rXG1fnD", status: "offline", lastOnlineAt: "2026-11-20T04:18:00.000Z", connection: "test-conn-B" },
+    { serverId: "srv_demo_a", status: "online", lastOnlineAt: "2026-11-20T05:36:38.121Z", connection: "test-conn-A" },
+    { serverId: "srv_demo_b", status: "offline", lastOnlineAt: "2026-11-20T04:18:00.000Z", connection: "test-conn-B" },
   ]));
   const m = loadHostsMap(hp);
   check("loadHostsMap reads array form (2 entries)", m.size === 2, m.size);
   check("loadHostsMap carries status + connection per serverId",
-    m.get("srv_o8CtnstfictY")?.status === "online" && m.get("srv_o8CtnstfictY")?.connection === "test-conn-A" &&
-    m.get("srv_iKia7rXG1fnD")?.status === "offline");
+    m.get("srv_demo_a")?.status === "online" && m.get("srv_demo_a")?.connection === "test-conn-A" &&
+    m.get("srv_demo_b")?.status === "offline");
   check("loadHostsMap missing file -> empty Map", loadHostsMap(path.join(dir, "nope.json")).size === 0);
   fs.writeFileSync(hp, "{not json");
   check("loadHostsMap invalid JSON -> empty Map", loadHostsMap(hp).size === 0);
@@ -966,7 +966,7 @@ console.log("== reconcile: a hung paseo wait is healed from daemon agent state =
 console.log("== ssh peers: config parsing + command building ==");
 {
   const { peers, errors } = parseSshPeersConfig([
-    { name: "NAS", host: "192.0.2.9", user: "root" },
+    { name: "NAS", host: "192.168.1.9", user: "root" },
     { name: "dev", host: "dev.local", user: "u", port: 2222, identityFile: "/keys/dev", sandboxDir: "/data/files" },
   ]);
   check("ssh cfg: valid entries normalized (name lowercased, id derived ssh-<name>)",

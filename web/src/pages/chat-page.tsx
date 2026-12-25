@@ -755,7 +755,7 @@ export function ChatPage({ mesh, peers, roles, refreshPeers }: { mesh: Mesh; pee
               if (searchQuery.trim()) runSearch(scope);
             }}
           />
-          <Feedback error={searchError} />
+          <Feedback inline error={searchError} />
           {searching && <Flexbox horizontal align="center" gap={8}><Spin size="small" /><Text type="secondary" fontSize={13}>{t("正在搜索…")}</Text></Flexbox>}
           {!!searchedQuery && searchScanLimit > 0 && (
             <Text type="secondary" fontSize={12}>{t("搜索范围：最近 {{count}} 条消息", { count: searchScanLimit.toLocaleString() })}</Text>
@@ -809,7 +809,7 @@ export function ChatPage({ mesh, peers, roles, refreshPeers }: { mesh: Mesh; pee
               label: t("运行 {{count}}", { count: runs.length + tasks.length }),
               children: (
                 <Flexbox gap={12}>
-                  <Feedback error={runError || chat.workspaceError} />
+                  <Feedback inline error={runError || chat.workspaceError} />
                   {!runs.length && !tasks.length && <Text type="secondary">{t("暂无运行中的任务")}</Text>}
                   {runs.slice(activeRunPage * 15, (activeRunPage + 1) * 15).map((run) => (
                     <Block key={run.id} variant="outlined" padding={12}>
@@ -848,7 +848,7 @@ export function ChatPage({ mesh, peers, roles, refreshPeers }: { mesh: Mesh; pee
               label: t("待审批 {{count}}", { count: groups.length }),
               children: (
                 <Flexbox gap={12}>
-                  <Feedback error={runError || chat.workspaceError} />
+                  <Feedback inline error={runError || chat.workspaceError} />
                   {!groups.length && <Text type="secondary">{t("暂无待审批")}</Text>}
                   {groups.slice(activeApprovalPage * 15, (activeApprovalPage + 1) * 15).map((item) => <ApprovalCard key={`${item.runId}-${item.approvalId}`} item={item} onChange={refresh}
                     onJump={item.messageId ? () => locate({ id: item.messageId, ts: item.messageTs, conversationId }) : undefined} />)}
@@ -899,7 +899,7 @@ export function ChatPage({ mesh, peers, roles, refreshPeers }: { mesh: Mesh; pee
               if (container.scrollTop < 160 && !chat.inHistory) void older();
             }}
           >
-            <Feedback error={chat.error} />
+            <Feedback inline error={chat.error} />
             <Feedback error={jumpError || favorites.mutationError} />
             {chat.error && <Button size="small" variant="outline" loading={retrying} onClick={refresh}>{t("重试")}</Button>}
             {chat.initial && !messages.length && !chat.error && <ChatSkeleton />}

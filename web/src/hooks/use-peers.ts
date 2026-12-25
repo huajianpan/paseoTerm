@@ -19,11 +19,16 @@ export type PeerChannel = {
   home?: string;
   filesDir?: string;
   sep?: string;
+  relay?: string;
+  hostId?: string;
+  accountKind?: string;
+  accountMask?: string;
 };
 
 export type PeerChannels = {
   adapter?: PeerChannel;
   paseo?: PeerChannel;
+  kettu?: PeerChannel;
   ssh?: PeerChannel;
   [name: string]: PeerChannel | undefined;
 } | null;
@@ -56,7 +61,7 @@ export type Peer = {
   svcPublic?: string;
   session?: Role["session"];
   channels?: PeerChannels;
-  cloud?: { kind: "paseo" | "ssh"; host?: string; user?: string; port?: number; auth?: string; fingerprint?: string; enabled: boolean; cwd?: string; provider?: string; filesDir?: string; sandboxDir?: string } | null;
+  cloud?: { kind: "paseo" | "kettu" | "ssh"; host?: string; user?: string; port?: number; auth?: string; fingerprint?: string; enabled: boolean; cwd?: string; provider?: string; filesDir?: string; sandboxDir?: string } | null;
 };
 
 export type Role = {

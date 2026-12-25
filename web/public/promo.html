@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-motion="on">
+<!-- 待重录视频（文案已同步当前界面，录像仍为旧版）：三通道 P/K/S 在线点与设备编辑通道卡/凭证、termBot 文件/服务/快捷项/定时任务工具、传输抽屉角标+桌面通知、终端标签编号/已结束重启与「打开服务」菜单、文件 Ctrl+C/V/X 选中口径。 -->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#030509">
-  <meta name="description" content="PaseoTerm 多设备控制台。云端 Agent 群聊扇出、终端内 termBot、命令提示与自定义集合、Paseo+SSH 双通道降级、远程终端、跨机文件、服务穿透与设备监控。">
+  <meta name="description" content="PaseoTerm 多设备控制台。云端 Agent 群聊扇出、终端内 termBot、命令提示与自定义集合、Paseo+Kettu+SSH 三通道降级、远程终端、跨机文件、服务穿透与设备监控。">
   <title>PaseoTerm · 一句指令，多机并行</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1289,7 +1290,7 @@
             </div>
             <div class="spotlight-card telemetry-cell">
               <dd class="telemetry-val">2x</dd>
-              <dt class="telemetry-label">Paseo + SSH 双通道降级</dt>
+              <dt class="telemetry-label">Paseo + Kettu + SSH 三通道降级</dt>
             </div>
           </dl>
         </div>
@@ -1300,14 +1301,14 @@
             <span class="marquee-item">群聊扇出并行执行</span>
             <span class="marquee-item">termBot 终端伴随助手</span>
             <span class="marquee-item">750+ 命令参数提示</span>
-            <span class="marquee-item">Paseo + SSH 双通道自动降级</span>
+            <span class="marquee-item">Paseo + Kettu + SSH 三通道自动降级</span>
             <span class="marquee-item">跨机文件复制预览</span>
             <span class="marquee-item">服务穿透三入口</span>
             <span class="marquee-item">高危命令人工审批</span>
             <span class="marquee-item">群聊扇出并行执行</span>
             <span class="marquee-item">termBot 终端伴随助手</span>
             <span class="marquee-item">750+ 命令参数提示</span>
-            <span class="marquee-item">Paseo + SSH 双通道自动降级</span>
+            <span class="marquee-item">Paseo + Kettu + SSH 三通道自动降级</span>
             <span class="marquee-item">跨机文件复制预览</span>
             <span class="marquee-item">服务穿透三入口</span>
             <span class="marquee-item">高危命令人工审批</span>
@@ -1447,6 +1448,8 @@
                 <li>零客户端安装，浏览器直连多机会话</li>
                 <li>会话底部常驻高频快捷键条</li>
                 <li>输入 <code>df -h</code> 等运维命令即时响应</li>
+                <li>标签编号是稳定身份不回收；已结束标签保留，群聊附加或打字自动原地重启、序号不变</li>
+                <li>标签 ⋯ 菜单首项「打开服务」，弹窗看该设备服务与探测端口</li>
               </ul>
             </div>
             <figure class="cinema-window" data-reveal data-tilt>
@@ -1472,6 +1475,7 @@
                 <li>直观目录树快速定位巡检报告</li>
                 <li>选中即开，就地预览完整 JSON 结构</li>
                 <li>无需下载到本地即可核验配置与输出</li>
+                <li>Ctrl+C / V / X 只在点中文件或目录时触发，不劫持系统复制粘贴</li>
               </ul>
             </div>
             <figure class="cinema-window" data-reveal data-tilt>
@@ -1492,10 +1496,11 @@
             <div class="spotlight-card spec-card" data-reveal>
               <div class="spec-meta"><span class="spec-num">03 / 09</span><span class="spec-cat">跨机文件</span></div>
               <h2 id="file-transfer-title">在两台设备间复制文件</h2>
-              <p>选中报告并复制，切换到目标设备后粘贴。在「传输与操作」中查看进度，完成后可在目标目录看到文件。</p>
+              <p>选中报告并复制，切换到目标设备后粘贴。右上角传输图标带进行中角标，点开抽屉看源 → 操作 → 目标与进度。</p>
               <ul class="spec-list">
                 <li>跨设备复制 / 粘贴，像操作本地文件夹一样自然</li>
-                <li>「传输与操作」面板实时追踪进度与状态</li>
+                <li>传输抽屉实时追踪进度与状态，可重试 / 取消 / 清除</li>
+                <li>完成或失败发 PC 桌面通知，页面不活跃也提醒（可关）</li>
                 <li>传输完成后目标目录立即可见</li>
               </ul>
             </div>
@@ -1521,7 +1526,8 @@
               <ul class="spec-list">
                 <li>自动探测设备活跃端口与服务清单</li>
                 <li>清晰掌控每个服务的访问可见性</li>
-                <li>打开按钮悬停三选一：路径 / 子域 / 预览 hash 链接</li>
+                <li>点「打开」弹出入口选择：路径 / 子域 / 预览 hash / 自动分配，SSH 设备另有 IP:端口直连</li>
+                <li>已有 hash 时点自动分配直接打开，不再重复分配</li>
                 <li>预览 hash 用 Pages 部署版本号地址根路径打开，无需配置外部域名，登录态父域共享免换票</li>
               </ul>
             </div>
@@ -1547,7 +1553,7 @@
               <ul class="spec-list">
                 <li>为 <code>@muse</code> 的 <code>hello-world</code> 自动分配服务子域</li>
                 <li>点击「打开」即可在新标签页直达内网服务</li>
-                <li>基于 Paseo 隧道安全穿透，免手动配反代</li>
+                <li>按通道转发：Paseo 隧道 / Kettu 回环转发 / SSH 直连，免手动配反代</li>
               </ul>
             </div>
             <figure class="cinema-window" data-reveal data-tilt>
@@ -1623,6 +1629,8 @@
                 <li>标准 <code>cron</code> 表达式灵活编排巡检周期</li>
                 <li>保存前自动预览后续触发时间点</li>
                 <li>任务列表统一管理启停与执行状态</li>
+                <li>执行时通道不通自动换其他通的通道（P/K/S），超时不重跑</li>
+                <li>termBot 里也能建，目标强制为当前终端设备</li>
               </ul>
             </div>
             <figure class="cinema-window" data-reveal data-tilt>
@@ -1673,7 +1681,7 @@
           <header class="section-head" data-reveal>
             <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>FLAGSHIP // 终端伴随 AI</p>
             <h2 id="termbot-title">终端里，住着一位专属助手</h2>
-            <p>全屏终端侧边唤起 termBot：只向当前终端输入、只读取当前会话输出，严格隔离其他设备与会话。每一步操作尽在眼前，随时无缝接管。</p>
+            <p>全屏终端侧边唤起 termBot：只服务当前终端所属设备——读输出、读写文件、查服务生成链接、调用快捷项、建定时任务，严格隔离其他设备与会话。写操作按模式确认，每一步尽在眼前。</p>
           </header>
 
           <!-- 4 Ultra-Crisp Bento Spec Cards -->
@@ -1702,6 +1710,7 @@
                 <span class="mode-tag">目录树选文件</span>
                 <span class="mode-tag">代码片段</span>
                 <span class="mode-tag">本地上传</span>
+                <span class="mode-tag">文件 / 服务 / 快捷项 / 定时任务工具</span>
               </div>
             </li>
 
@@ -1804,21 +1813,26 @@
       <section class="section section-divider" id="dual-channel" aria-labelledby="dual-channel-title">
         <div class="container">
           <header class="section-head" data-reveal>
-            <p class="eyebrow">双通道降级</p>
-            <h2 id="dual-channel-title">一台设备，两条路</h2>
-            <p>同一台设备可同时配置 Paseo 与 SSH。Paseo 优先，协议不可用时整轮切 SSH——群聊、终端、文件列表打开时锁定通道，绝不在命令中途乱切，超时绝不重跑。</p>
+            <p class="eyebrow">三通道降级</p>
+            <h2 id="dual-channel-title">一台设备，三条路</h2>
+            <p>同一台设备可同时配置 Paseo、Kettu 与 SSH。优先级 Paseo>Kettu>SSH，协议不可用时整轮降级——群聊、终端、文件列表打开时锁定通道，绝不在命令中途乱切，超时绝不重跑。</p>
           </header>
 
-          <ol class="bento-4" aria-label="双通道在线状态" style="margin-bottom:0;">
+          <ol class="bento-4" aria-label="三通道在线状态" style="margin-bottom:0;">
             <li class="spotlight-card bento-card" data-reveal data-tilt>
               <span class="led-badge led-dual" aria-hidden="true">●</span>
-              <h3>双通在线</h3>
-              <p>纯绿点状态，Paseo 与 SSH 同时在线，高可用冗余随时就绪。</p>
+              <h3>多通在线</h3>
+              <p>绿点带 P/K/S 组合字母，哪些通道在线一眼看清，高可用冗余随时就绪。</p>
             </li>
             <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 70ms">
               <span class="led-badge led-paseo" aria-hidden="true">P</span>
               <h3>仅 Paseo</h3>
               <p>终端常驻、服务子域隧道、文件流式传输全能力畅通。</p>
+            </li>
+            <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 105ms">
+              <span class="led-badge led-paseo" aria-hidden="true">K</span>
+              <h3>仅 Kettu</h3>
+              <p>配对链接接入，中继穿透内网，终端、文件、服务转发全能力。</p>
             </li>
             <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 140ms">
               <span class="led-badge led-ssh" aria-hidden="true">S</span>
@@ -1828,7 +1842,7 @@
             <li class="spotlight-card bento-card" data-reveal data-tilt style="--delay: 210ms">
               <span class="led-badge led-edit" aria-hidden="true">⇄</span>
               <h3>配置热生效</h3>
-              <p>配对链接、账号密码、通道启用开关，编辑保存即刻生效。</p>
+              <p>设备行图标直达终端 / 文件；编辑面板按 P/K/S 通道卡片分层，SSH 密码、Paseo / Kettu 凭证点开查看复制，保存即刻生效。</p>
             </li>
           </ol>
         </div>
@@ -1884,7 +1898,7 @@
           <header class="section-head" data-reveal>
             <p class="eyebrow">平台架构</p>
             <h2 id="architecture-title">从浏览器，连到设备</h2>
-            <p>云端 Agent 通过 Paseo 隧道分发任务，设备执行后将结果送回浏览器。</p>
+            <p>云端 Agent 经 Paseo / Kettu / SSH 三通道分发任务，设备执行后将结果送回浏览器。</p>
           </header>
 
           <ol class="arch-flow" aria-label="浏览器到设备的连接路径">
@@ -1902,8 +1916,8 @@
             </li>
             <li class="spotlight-card arch-node" data-reveal style="--delay: 140ms">
               <span class="bento-icon" aria-hidden="true">⇄</span>
-              <h3>Paseo 隧道</h3>
-              <p class="mono" style="font-size:12px; color:var(--text-secondary);">连接设备侧 Paseo daemon</p>
+              <h3>P / K / S 三通道</h3>
+              <p class="mono" style="font-size:12px; color:var(--text-secondary);">Paseo 隧道 · Kettu 中继 · SSH 直连</p>
               <span class="arch-conduit" aria-hidden="true"></span>
             </li>
             <li class="spotlight-card arch-node" data-reveal style="--delay: 210ms">
@@ -1936,7 +1950,7 @@
               <span class="step-bg-num" aria-hidden="true">02</span>
               <span class="step-tag">STEP 02</span>
               <h3>添加设备</h3>
-              <p>在「添加机器」中使用 Paseo 配对链接或 SSH 接入。</p>
+              <p>在「添加机器」中用 Paseo / Kettu 配对链接（Kettu 用 <code>kettu pair -y</code>，官方中继先登录账号）或 SSH 接入。</p>
             </li>
             <li class="spotlight-card step-card" data-reveal style="--delay: 140ms">
               <span class="step-bg-num" aria-hidden="true">03</span>
@@ -1984,23 +1998,27 @@
               </details>
               <details class="faq-item">
                 <summary><span class="faq-q-wrap"><span class="faq-idx">Q04</span><span>termBot 和群聊 Agent 有什么区别？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
-                <p>群聊 Agent 调度多台设备；termBot 只服务当前终端，只打字和读输出，适合盯着一台机器排障。模式从只读规划到全权可选。</p>
+                <p>群聊 Agent 调度多台设备；termBot 只服务当前终端所属设备：读输出、文件、服务链接、快捷项、定时任务都在当前机器内完成，适合盯着一台机器排障。模式从只读规划到全权可选。</p>
               </details>
               <details class="faq-item">
                 <summary><span class="faq-q-wrap"><span class="faq-idx">Q05</span><span>命令提示能加自己的命令吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
                 <p>能。系统设置里建自定义集合，命令、子命令、参数、可选值都能编，也可让 AI 按关键词或链接生成草稿再改。</p>
               </details>
               <details class="faq-item">
-                <summary><span class="faq-q-wrap"><span class="faq-idx">Q06</span><span>Paseo 和 SSH 能同时配在一台设备上吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
-                <p>可以。设备编辑里两区并存，在线点区分双通、仅 Paseo（P）、仅 SSH（S）；打开群聊、终端或文件列表时自动选可用通道。</p>
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q06</span><span>Paseo、Kettu 和 SSH 能同时配在一台设备上吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>可以，三通道共存，优先级 Paseo&gt;Kettu&gt;SSH，在线点以 P/K/S 组合字母显示；打开群聊、终端或文件时整轮锁定一条可用通道，文件操作与定时任务遇通道离线会自动换通的通道。</p>
               </details>
               <details class="faq-item">
                 <summary><span class="faq-q-wrap"><span class="faq-idx">Q07</span><span>存好的配对链接和 SSH 密码能查看吗？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
-                <p>设备编辑里点「查看凭证」直接显示，经登录会话 HTTPS 传输，不落缓存。</p>
+                <p>编辑面板各通道卡里点「查看凭证」直接显示并可复制：SSH 密码 / 私钥、Paseo 配对链接、Kettu 连接凭证（配对链接一次性已消耗），经登录会话 HTTPS 传输，不落缓存。</p>
               </details>
               <details class="faq-item">
                 <summary><span class="faq-q-wrap"><span class="faq-idx">Q08</span><span>通过 SSH 接入的设备如何访问服务？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
-                <p>SSH 设备使用主机直达链接。支持穿透的 Paseo 隧道可提供服务子域。</p>
+                <p>SSH 设备与 Paseo 设备入口一致：子路径、服务子域、预览 hash 三种打开方式，外加自身 IP:端口直连，共四种入口；底层由 Worker 直连转发。</p>
+              </details>
+              <details class="faq-item">
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q09</span><span>文件传输完成怎么知道？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>文件页右上角传输图标带进行中角标，点开抽屉看源 → 操作 → 目标记录；完成或失败还会发 PC 桌面通知，可在抽屉或系统设置里开关。</p>
               </details>
             </div>
           </div>

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { termMark } from "@/lib/term-mark";
 import i18n from "@/lib/i18n";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowDownToLine, Bot, FolderOpen, FolderTree, History, Maximize, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, RotateCw, SquareTerminal, Upload, X } from "lucide-react";
+import { ArrowDownToLine, Bot, FolderOpen, FolderTree, Globe, History, Maximize, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, RotateCw, SquareTerminal, Upload, X } from "lucide-react";
 import { ActionIcon, Block, Button, DropdownMenu, Flexbox, Text } from "@lobehub/ui";
 import { Feedback, PageHeading, Pager } from "@/components/page-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
@@ -19,6 +19,8 @@ import { uploadFile } from "@/lib/file-transfer";
 import { uiMessage, type UiMessage } from "@/lib/message";
 import { TerminalBotDrawer, TerminalFileDrawer } from "@/components/terminal-drawers";
 import { TermBotHistoryDialog } from "@/components/termbot-history";
+import { Modal } from "@/components/page-dialogs";
+import { DeviceServices } from "@/pages/services-page";
 
 type TerminalDrawer = { kind: "files" | "termbot"; session: TermSession };
 
@@ -33,9 +35,9 @@ function peerPlatform(peer?: Peer): "windows" | "unix" {
   return "unix";
 }
 
-// 页签状态圆点：绿=已连接，黄=连接中（打开/附着/重连中），灰=已停放，红=断线（会话已结束）
+// 页签状态圆点：绿=已连接，黄=连接中（打开/附着/重连中），灰=已停放，红=已结束；状态文案只在圆点 title 显示，标签不带括号文案（用户 2026-12-25）
 function sessionState(session: { ended: boolean; opened: boolean; parked: boolean }, meshStatus: string) {
-  if (session.ended) return { color: "var(--lobe-color-error)", label: i18n.t("断线") };
+  if (session.ended) return { color: "var(--lobe-color-error)", label: i18n.t("已结束") };
   if (session.parked && !session.opened) return { color: "var(--lobe-color-text-quaternary, #999)", label: i18n.t("已停放") };
   if (session.opened && meshStatus === "connected") return { color: "var(--lobe-color-success)", label: i18n.t("已连接") };
   return { color: "var(--lobe-color-warning)", label: i18n.t("连接中") };
@@ -58,13 +60,14 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   const [botOpen, setBotOpen] = useState(false);
   const [botMounted, setBotMounted] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [servicesPeerId, setServicesPeerId] = useState("");
   const openedQuery = useRef<URLSearchParams | undefined>(undefined);
   const [appliedQuery, setAppliedQuery] = useState<URLSearchParams>();
   const requested = query.get("peer") || "";
   const cwd = query.get("cwd") || "";
-  const current = peerId || requested || (peers.find((item) => item.online) ?? peers.find((item) => available(item)) ?? peers[0])?.serverId || "";
   const active = terminals.sessions.find((session) => session.sid === terminals.active);
   const activePeer = peers.find((item) => item.serverId === active?.peerId);
+  const servicesPeer = peers.find((item) => item.serverId === servicesPeerId);
   const activeIndex = terminals.sessions.findIndex((session) => session.sid === terminals.active);
   const pageSize = 12;
   const displayed = Math.min(page, Math.max(0, Math.ceil(terminals.sessions.length / pageSize) - 1));
@@ -82,9 +85,11 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
     const peer = peers.find((item) => item.serverId === requested);
     if (requested && !peer && !peers.length) return;
     if (peer) setPeerId(requested);
-    if (peer && cwd && openedQuery.current !== query) {
+    if (peer && openedQuery.current !== query && (cwd || query.has("peer"))) {
+      // 设备列表终端图标可能只带 peer（设备未报告 fsHome 时无 cwd）：
+      // 同样要打开该设备终端，不能停留在上一台设备的页签（用户 2026-12-25）。
       openedQuery.current = query;
-      try { terminals.open(requested, cwd); }
+      try { terminals.open(requested, cwd || peer.fsHome || ""); }
       catch (failure) { setError(errorMessage(failure)); }
       setAppliedQuery(query);
       return;
@@ -164,7 +169,13 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
           </DropdownMenu>
         </Flexbox>
       </PageHeading>
-      <Feedback error={error} message={message || (peers.length ? undefined : uiMessage("暂无设备。在设置中添加设备后即可打开终端。"))} />
+      <Feedback inline message={typeof message === "object" && message.key.startsWith("正在上传") ? message : peers.length ? undefined : uiMessage("暂无设备。在设置中添加设备后即可打开终端。")} />
+      <Feedback placement="top" error={error} message={typeof message === "object" && message.key.startsWith("正在上传") ? undefined : message} />
+      {servicesPeer && (
+        <Modal open onCancel={() => setServicesPeerId("")} title={`${t("服务")} · @${servicesPeer.atName}`} footer={null} width="min(56rem, 94vw)">
+          <div style={{ maxHeight: "72vh", overflowY: "auto" }}><DeviceServices key={servicesPeer.serverId} peer={servicesPeer} /></div>
+        </Modal>
+      )}
       <TermBotHistoryDialog open={historyOpen} peers={peers} sessions={terminals.sessions} onClose={() => setHistoryOpen(false)} onOpenSession={openTermBotSession} onStartTerminal={startTermBotTerminal} onStopTerminal={terminals.close} />
       <input ref={uploadPicker} hidden type="file" multiple onChange={(event) => { if (event.target.files?.length) void uploadToDir(event.target.files); event.target.value = ""; }} />
       <Flexbox horizontal gap={4} style={{ flexWrap: "wrap" }} role="tablist" aria-label={t("终端会话")}>
@@ -186,14 +197,15 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                   <span title={state.label} aria-label={state.label} style={{ width: 8, height: 8, borderRadius: "50%", background: state.color, flexShrink: 0 }} />
-                  <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 18, height: 18, padding: "0 4px", borderRadius: 999, background: termMark(session.sid, terminals.sessions.map((item) => item.sid)).color, color: "#fff", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{termMark(session.sid, terminals.sessions.map((item) => item.sid)).n}</span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}{session.ended ? t("（已结束）") : session.parked && !session.opened ? t("（已停放）") : ""}</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 18, height: 18, padding: "0 4px", borderRadius: 999, background: session.ended ? "#8c8c8c" : termMark(session.mark).color, color: "#fff", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{termMark(session.mark).n || "·"}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
                   {peer && <PeerOnlineDot peer={peer} />}
                 </span>
               </Button>
               <DropdownMenu
                 placement="bottomLeft"
                 items={[
+                  { key: "open-services", label: t("打开服务"), icon: <Globe size={14} />, disabled: !peer, onClick: () => setServicesPeerId(session.peerId) },
                   { key: "open-dir", label: t("在文件管理打开起始目录"), icon: <FolderOpen size={14} />, disabled: !(session.cwd || peer?.fsHome), onClick: () => {
                     const dir = session.cwd || peer?.fsHome;
                     if (dir) navigate(`/files?peer=${encodeURIComponent(session.peerId)}&path=${encodeURIComponent(dir)}`);
@@ -238,7 +250,7 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
       ) : (
         <div ref={termBox} className="mesh-terminal-screen" style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: "12rem", width: "100%", minWidth: 0, position: "relative", background: "var(--lobe-color-bg-container)" }}>
           <Block variant="outlined" padding={0} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden", width: "100%", minWidth: 0 }}>
-            {active?.error && <div style={{ borderBottom: "1px solid var(--lobe-color-border)", padding: "8px 12px" }}><Feedback error={active.error} /></div>}
+            {active?.error && <Feedback key={active.sid} placement="top" error={active.error} />}
             {active && <TerminalPane key={active.sid} session={active} peer={activePeer} peerAt={activePeer?.atName} platform={peerPlatform(activePeer)} mesh={mesh} onInput={terminals.input} onResize={terminals.resize} subscribeOutput={terminals.subscribeOutput}
               onOpenFiles={() => setFilesOpen((v) => !v)}
               onOpenTermBot={() => { setBotMounted(true); setBotOpen((v) => !v); }}

@@ -151,7 +151,7 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
           <Text as="h2" fontSize={14} strong style={{ margin: 0, paddingInline: 4 }}>{t("目录树")}</Text>
           {headerActions && <Flexbox horizontal align="center" gap={2}>{headerActions}</Flexbox>}
         </Flexbox>}
-        <Feedback error={error} />
+        <Feedback inline error={error} />
         <div ref={boxRef} className="fm-tree-scroll" style={{ maxHeight: "max(200px, calc(100dvh - 320px))", overflowY: "auto", minWidth: 0 }}>
           {sections.map(({ peer, target, rows }) => {
             const isFolded = folded.has(peer.serverId);
@@ -174,6 +174,7 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
                   const cut = isCut?.(peer.serverId, path) ?? false;
                   return (
                     <Flexbox key={key + kind} horizontal align="center" gap={2}
+                      data-fmnode="true"
                       data-tree-active={active ? "true" : undefined}
                       className={cut ? "mesh-fm-cut" : undefined}
                       style={{ minWidth: 0, paddingInlineStart: `${Math.min(level, 12) * 14}px`, background: active ? "var(--lobe-color-fill-secondary, rgba(127,127,127,0.10))" : undefined, borderRadius: 6, minHeight: 30 }}

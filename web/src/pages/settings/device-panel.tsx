@@ -1,7 +1,8 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { RotateCw } from "lucide-react";
-import { Block, Button, Flexbox, Input, Select, Switch, Tag, Text, TextArea } from "@lobehub/ui";
+import { Copy, Eye, EyeOff, FolderOpen, Pencil, RotateCw, SquareTerminal, Trash2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ActionIcon, Block, Button, Flexbox, Input, Select, Switch, Tag, Text, TextArea } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
 import { Choice, ConfirmAction, Field } from "@/components/form-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
@@ -33,20 +34,126 @@ function pairingInfo(text: string) {
   } catch { return null; }
 }
 
+type CredData = {
+  paseo?: { serverId?: string; relay?: string; offerLink?: string };
+  ssh?: { host?: string; port?: number; user?: string; auth?: string; credential?: string };
+  kettu?: Record<string, unknown>;
+};
+
+function CredentialRows({ rows }: { rows: Array<[string, string]> }) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState("");
+  const shown = rows.filter(([, value]) => value);
+  if (!shown.length) return <Text type="secondary" fontSize={12}>{t("该通道暂无已存凭证")}</Text>;
+  return (
+    <Flexbox gap={6}>
+      {shown.map(([label, value]) => (
+        <Flexbox key={label} horizontal gap={8} align="flex-start">
+          <Text type="secondary" fontSize={12} style={{ flex: "0 0 7rem", paddingTop: 4 }}>{label}</Text>
+          <Text fontSize={12} style={{ flex: 1, minWidth: 0, wordBreak: "break-all", fontFamily: "ui-monospace, monospace", whiteSpace: "pre-wrap" }}>{value}</Text>
+          <ActionIcon
+            icon={Copy} size="small"
+            title={copied === label ? t("已复制") : t("复制")}
+            aria-label={`${t("复制")} ${label}`}
+            onClick={() => { void navigator.clipboard?.writeText(value).then(() => setCopied(label)); }}
+          />
+        </Flexbox>
+      ))}
+    </Flexbox>
+  );
+}
+
+function ChannelCard({ title, configured, open, onToggle, children }: {
+  title: string; configured: boolean; open: boolean; onToggle?: () => void; children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Block variant="outlined" padding={12}>
+      <Flexbox gap={12}>
+        <Flexbox horizontal align="center" gap={8}>
+          <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{title}</Text>
+          <Tag color={configured ? "green" : "default"}>{configured ? t("已配置") : t("未配置")}</Tag>
+          {onToggle && (
+            <Button htmlType="button" size="small" variant="ghost" style={{ marginInlineStart: "auto" }} onClick={onToggle}>
+              {open ? t("收起") : t("添加 {{name}} 通道", { name: title })}
+            </Button>
+          )}
+        </Flexbox>
+        {open && children}
+      </Flexbox>
+    </Block>
+  );
+}
+
 function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; groupPool: string[]; onClose: () => void; onSaved: (text: UiMessage) => void }) {
   const { t } = useTranslation();
   const field = useId();
   const [kind, setKind] = useState("paseo");
   const [auth, setAuth] = useState(peer?.channels?.ssh?.auth ?? peer?.cloud?.auth ?? "key");
-  const [testResult, setTestResult] = useState("");
+  const [testResults, setTestResults] = useState<Record<string, string>>({});
+  const setTestResult = (channel: string, value: string) => setTestResults((cur) => ({ ...cur, [channel]: value }));
   const [linkInfo, setLinkInfo] = useState<ReturnType<typeof pairingInfo>>(null);
-  const [credText, setCredText] = useState("");
-  async function viewCredentials() {
-    if (!peer) return;
+  const [creds, setCreds] = useState<CredData | null>(null);
+  const [credError, setCredError] = useState("");
+  const [credOpen, setCredOpen] = useState<Record<string, boolean>>({});
+  const [openChannels, setOpenChannels] = useState<Record<string, boolean>>(() => ({
+    paseo: !!peer?.channels?.paseo, kettu: !!peer?.channels?.kettu, ssh: !!peer?.channels?.ssh,
+  }));
+  const [kettuAccount, setKettuAccount] = useState<Record<string, unknown> | null>(null);
+  const [kettuAccountClear, setKettuAccountClear] = useState(false);
+  const [kettuLogin, setKettuLogin] = useState<{ userCode: string; uri: string; status: string } | null>(null);
+  const [kettuLinkAt, setKettuLinkAt] = useState(0);
+  const [kettuNow, setKettuNow] = useState(0);
+  useEffect(() => {
+    if (!kettuLinkAt) return;
+    const timer = setInterval(() => setKettuNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [kettuLinkAt]);
+  const [kettuRoute, setKettuRoute] = useState("");
+  const kettuLeft = kettuLinkAt ? Math.max(0, 300 - Math.floor((kettuNow - kettuLinkAt) / 1000)) : 0;
+  async function startKettuLogin() {
     try {
-      const r = await api<Record<string, unknown>>(`/api/peers/${encodeURIComponent(peer.serverId)}/credentials`, "POST", {});
-      setCredText(JSON.stringify(r, null, 2));
-    } catch (e) { setCredText(String(e)); }
+      setKettuLogin({ userCode: "", uri: "", status: t("正在获取登录码…") });
+      const start = await api<{ deviceCode: string; userCode: string; verificationUri: string; verificationUriComplete: string; interval: number; expiresIn: number }>("/api/clients/kettu/account/start", "POST", {});
+      const uri = start.verificationUriComplete || start.verificationUri;
+      setKettuLogin({ userCode: start.userCode, uri, status: t("在打开的页面确认登录后，这里会自动完成") });
+      const deadline = Date.now() + (start.expiresIn || 600) * 1000;
+      let waitMs = Math.max(1, start.interval || 5) * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        const poll = await api<{ pending?: boolean; slowDown?: boolean; account?: Record<string, unknown> }>("/api/clients/kettu/account/poll", "POST", { deviceCode: start.deviceCode });
+        if (poll.account) {
+          setKettuAccount(poll.account);
+          setKettuAccountClear(false);
+          setKettuLogin({ userCode: start.userCode, uri, status: t("Kettu 账号已登录，保存设备后生效") });
+          return;
+        }
+        if (poll.slowDown) waitMs += 5000;
+      }
+      setKettuLogin({ userCode: start.userCode, uri, status: t("登录码已过期，请重新登录") });
+    } catch (e) {
+      setKettuLogin({ userCode: "", uri: "", status: String(e) });
+    }
+  }
+  async function toggleCredentials(channel: string) {
+    if (!peer) return;
+    if (credOpen[channel]) { setCredOpen((cur) => ({ ...cur, [channel]: false })); return; }
+    setCredOpen((cur) => ({ ...cur, [channel]: true }));
+    if (creds) return;
+    try {
+      setCreds(await api<CredData>(`/api/peers/${encodeURIComponent(peer.serverId)}/credentials`, "POST", {}));
+      setCredError("");
+    } catch (e) { setCredError(String(e)); }
+  }
+  function credToggle(channel: string) {
+    if (!peer) return null;
+    return (
+      <div>
+        <Button htmlType="button" size="small" variant="outline" icon={credOpen[channel] ? <EyeOff size={14} /> : <Eye size={14} />} onClick={() => void toggleCredentials(channel)}>
+          {credOpen[channel] ? t("隐藏凭证") : t("查看凭证")}
+        </Button>
+      </div>
+    );
   }
   const [shellMode, setShellMode] = useState(peer?.termCfg?.shellMode ?? "default");
   const [svcPublic, setSvcPublic] = useState(peer?.svcPublic ?? "inherit");
@@ -68,8 +175,12 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
           ...common, serverId: peer.serverId, relay: peer.relay ?? "", termCfg, svcPublic,
           ...(peer.channels?.paseo || get("offer") ? { paseoCwd: get("cwd"), paseoFilesDir: get("filesDir"), paseoOffer: get("offer"), paseoProvider: get("provider") } : {}),
           ...(peer.channels?.ssh || get("host") ? { sshSandboxDir: get("sandboxDir"), sshHost: get("host"), sshPort: Number(get("port")) || 22, sshUser: get("user"), sshAuth: auth, sshCredential: raw(auth === "key" ? "privateKey" : "password"), sshFingerprint: get("fingerprint") } : {}),
+          ...(peer.channels?.kettu || get("kettuLink") || kettuAccount || get("kettuAccountToken") || kettuAccountClear ? { kettuLink: get("kettuLink"), kettuSandboxDir: get("kettuSandboxDir"), kettuAccountToken: get("kettuAccountToken"), ...(kettuAccount ? { kettuAccount } : {}), ...(kettuAccountClear ? { kettuAccountClear: true } : {}) } : {}),
         });
         onSaved(uiMessage("设备已保存"));
+      } else if (kind === "kettu") {
+        await api("/api/clients/kettu", "POST", { ...common, link: get("kettuLink"), sandboxDir: get("kettuSandboxDir"), kettuAccountToken: get("kettuAccountToken"), ...(kettuAccount ? { kettuAccount } : {}) });
+        onSaved(uiMessage("Kettu 设备已添加，云端将自动连接"));
       } else if (kind === "paseo") {
         await api("/api/clients/paseo", "POST", { ...common, offer: get("offer"), cwd: get("cwd"), provider: get("provider"), filesDir: get("filesDir") });
         onSaved(uiMessage("Paseo 设备已添加，云端将自动连接"));
@@ -94,7 +205,10 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
     >
       <form onSubmit={save}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={14}>{peer ? t("设备 ID {{id}}", { id: peer.serverId }) : t("选择 Paseo 配对或 SSH 直连。连接凭证由云端加密保存。")}</Text>
+          <Text type="secondary" fontSize={14}>{peer ? t("设备 ID {{id}}", { id: peer.serverId }) : t("选择 Paseo 配对、Kettu 配对或 SSH 直连。连接凭证由云端加密保存。")}</Text>
+          <Block variant="outlined" padding={12}>
+            <Flexbox gap={12}>
+              <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("基本信息")}</Text>
           <div className="form-grid">
             <Field label={t("名称")} htmlFor={`${field}-name`}><Input id={`${field}-name`} name="name" maxLength={64} defaultValue={peer?.name} placeholder={t("设备显示名称")} /></Field>
             <Field label={t("@名")} htmlFor={`${field}-at`}><Input id={`${field}-at`} name="atName" maxLength={40} pattern="[a-z0-9][a-z0-9_\-]*" defaultValue={peer?.atName} placeholder={t("小写字母或数字开头")} /></Field>
@@ -122,23 +236,99 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
             </Field>
             <Field label={t("备注")} htmlFor={`${field}-note`}><Input id={`${field}-note`} name="note" defaultValue={peer?.note} /></Field>
           </div>
-          {!peer && <Field label={t("连接类型")} htmlFor={`${field}-kind`}><Choice id={`${field}-kind`} value={kind} onChange={setKind} options={[{ value: "paseo", label: t("Paseo 配对") }, { value: "ssh", label: t("SSH 直连") }]} /></Field>}
-          {(peer ? true : kind === "paseo") && (
+            </Flexbox>
+          </Block>
+          {!peer && <Field label={t("连接类型")} htmlFor={`${field}-kind`}><Choice id={`${field}-kind`} value={kind} onChange={setKind} options={[{ value: "paseo", label: t("Paseo 配对") }, { value: "kettu", label: t("Kettu 配对") }, { value: "ssh", label: t("SSH 直连") }]} /></Field>}
+          {(!peer ? kind === "paseo" : true) && (
+            <ChannelCard
+              title="Paseo"
+              configured={!!peer?.channels?.paseo}
+              open={!peer || !!openChannels.paseo}
+              onToggle={peer && !peer.channels?.paseo ? () => setOpenChannels((cur) => ({ ...cur, paseo: !cur.paseo })) : undefined}
+            >
             <Flexbox gap={12}>
-              {peer && <Flexbox horizontal gap={8}><Button htmlType="button" size="small" variant="outline" onClick={() => void viewCredentials()}>{t("查看凭证")}</Button></Flexbox>}{credText && <TextArea value={credText} readOnly autoSize={{ minRows: 4, maxRows: 14 }} />}<Field label={t("完整 Paseo 配对链接")} htmlFor={`${field}-offer`}><Input id={`${field}-offer`} name="offer" type="password" required={!peer} placeholder={peer ? t("留空保持不变") : undefined} autoComplete="off" onChange={(event) => setLinkInfo(pairingInfo(event.target.value))} /></Field>
+              {credToggle("paseo")}
+              {credOpen.paseo && (credError ? <Text type="danger" fontSize={12}>{credError}</Text> : creds ? <CredentialRows rows={[[t("Paseo 配对链接"), creds.paseo?.offerLink ?? ""], [t("设备 ID {{id}}", { id: "" }).trim(), creds.paseo?.serverId ?? ""], [t("中继地址"), creds.paseo?.relay ?? ""]]} /> : <Text type="secondary" fontSize={12}>{t("测试中…")}</Text>)}<Field label={t("完整 Paseo 配对链接")} htmlFor={`${field}-offer`}><Input id={`${field}-offer`} name="offer" type="password" required={!peer} placeholder={peer ? t("留空保持不变") : undefined} autoComplete="off" onChange={(event) => setLinkInfo(pairingInfo(event.target.value))} /></Field>
               {linkInfo && <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>{t("已解析")} {linkInfo.serverId} {linkInfo.relay}</Text>}
               <Field label={t("默认 Provider（可选）")} htmlFor={`${field}-provider`}><Input id={`${field}-provider`} name="provider" defaultValue={peer?.channels?.paseo?.provider} /></Field>
-              <Flexbox horizontal gap={8} align="center"><Button htmlType="button" size="small" variant="outline" onClick={(event) => { const form = (event.currentTarget as HTMLElement).closest("form"); const fd = form ? new FormData(form) : null; setTestResult(t("测试中…")); void api<{ ok: boolean; serverId?: string; relay?: string; error?: string }>("/api/clients/paseo/test", "POST", { offer: String(fd?.get("offer") || "") }).then((r) => setTestResult(r.ok ? `${t("连接成功")} ${r.serverId || ""} ${r.relay || ""}` : `${t("连接失败")}：${r.error || ""}`)).catch((e) => setTestResult(String(e))); }}>{t("测试连接")}</Button>{testResult && <Text type="secondary" fontSize={12}>{testResult}</Text>}</Flexbox>
-            </Flexbox>
-          )}
-          {(peer ? true : kind === "paseo") && (
-            <div className="form-grid">
+              <Flexbox horizontal gap={8} align="center"><Button htmlType="button" size="small" variant="outline" onClick={(event) => { const form = (event.currentTarget as HTMLElement).closest("form"); const fd = form ? new FormData(form) : null; setTestResult("paseo", t("测试中…")); void api<{ ok: boolean; serverId?: string; relay?: string; error?: string }>("/api/clients/paseo/test", "POST", { offer: String(fd?.get("offer") || "") }).then((r) => setTestResult("paseo", r.ok ? `${t("连接成功")} ${r.serverId || ""} ${r.relay || ""}` : `${t("连接失败")}：${r.error || ""}`)).catch((e) => setTestResult("paseo", String(e))); }}>{t("测试连接")}</Button>{testResults.paseo && <Text type="secondary" fontSize={12}>{testResults.paseo}</Text>}</Flexbox>
+              <div className="form-grid">
               <Field label={t("派活目录 cwd")} htmlFor={`${field}-cwd`}><Input id={`${field}-cwd`} name="cwd" defaultValue={peer?.channels?.paseo?.cwd} placeholder={t("留空使用 daemon 默认目录")} /></Field>
               <Field label={t("文件落点 files_dir")} htmlFor={`${field}-files`}><Input id={`${field}-files`} name="filesDir" defaultValue={peer?.channels?.paseo?.filesDir} /></Field>
             </div>
+            </Flexbox>
+            </ChannelCard>
           )}
-          {(peer ? true : kind === "ssh") && (
+          {(!peer ? kind === "kettu" : true) && (
+            <ChannelCard
+              title="Kettu"
+              configured={!!peer?.channels?.kettu}
+              open={!peer || !!openChannels.kettu}
+              onToggle={peer && !peer.channels?.kettu ? () => setOpenChannels((cur) => ({ ...cur, kettu: !cur.kettu })) : undefined}
+            >
             <Flexbox gap={12}>
+              {credToggle("kettu")}
+              {credOpen.kettu && (credError ? <Text type="danger" fontSize={12}>{credError}</Text> : creds ? (
+                <Flexbox gap={6}>
+                  <Text type="secondary" fontSize={12}>{t("Kettu 配对链接为一次性（5 分钟），配对后已消耗；以下为平台保存的连接凭证。")}</Text>
+                  <CredentialRows rows={[
+                    [t("主机公钥"), String(creds.kettu?.hostPub ?? "")],
+                    [t("平台设备私钥"), String(creds.kettu?.devicePriv ?? "")],
+                    [t("中继地址"), Array.isArray(creds.kettu?.relays) ? (creds.kettu.relays as string[]).join("\n") : String(creds.kettu?.relay ?? "")],
+                    [t("直连地址"), Array.isArray(creds.kettu?.direct) ? (creds.kettu.direct as string[]).join("\n") : ""],
+                    [t("账号凭证"), creds.kettu?.account ? JSON.stringify(creds.kettu.account, null, 2) : ""],
+                  ]} />
+                </Flexbox>
+              ) : <Text type="secondary" fontSize={12}>{t("测试中…")}</Text>)}
+              <Block variant="outlined" padding={12}>
+                <Flexbox gap={8}>
+                  <Text fontSize={13} strong>{t("第 1 步 · 登录 Kettu 账号（仅官方中继）")}</Text>
+                  {(kettuRoute === "own" || kettuRoute === "direct") ? (
+                    <Text type="secondary" fontSize={12}>{kettuRoute === "own" ? t("已识别：自建中继 — 跳过登录，直接添加") : t("已识别：直连 — 跳过登录，直接添加")}</Text>
+                  ) : (
+                    <Flexbox gap={8}>
+                      <Field label={t("Kettu 账号凭证（可选，仅官方中继）")} htmlFor={`${field}-kettu-account`} help={t("自建中继/直连不填。官方中继推荐点「登录 Kettu 账号」自动续期；也可手动粘贴账号 access token 或 kr1. relay token（短命，过期需重填）。凭证加密保存。")}>
+                      <Input id={`${field}-kettu-account`} name="kettuAccountToken" type="password" autoComplete="off" placeholder={peer?.channels?.kettu?.accountMask ? `${t("已配置")} ${peer.channels.kettu.accountMask}，${t("留空保持不变")}` : t("可选，留空不使用账号凭证")} onChange={() => setKettuAccountClear(false)} />
+                      </Field>
+                      <Flexbox horizontal gap={8} align="center" style={{ flexWrap: "wrap" }}>
+                      <Button htmlType="button" size="small" variant="outline" onClick={() => void startKettuLogin()}>{t("登录 Kettu 账号")}</Button>
+                      {(peer?.channels?.kettu?.accountMask || kettuAccount) && !kettuAccountClear && <Button htmlType="button" size="small" variant="ghost" danger onClick={() => { setKettuAccount(null); setKettuAccountClear(true); setKettuLogin(null); }}>{t("清除账号凭证")}</Button>}
+                      {kettuAccountClear && <Text type="secondary" fontSize={12}>{t("保存后清除账号凭证")}</Text>}
+                      {peer?.channels?.kettu?.accountMask && !kettuAccount && !kettuAccountClear && <Text type="secondary" fontSize={12}>{t("已配置")} {peer.channels.kettu.accountMask}</Text>}
+                      </Flexbox>
+                      {kettuLogin && <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>{kettuLogin.userCode && <>{t("登录码")} {kettuLogin.userCode} · </>}{kettuLogin.uri && <a href={kettuLogin.uri} target="_blank" rel="noreferrer">{kettuLogin.uri}</a>} {kettuLogin.status}</Text>}
+                    </Flexbox>
+                  )}
+                </Flexbox>
+              </Block>
+              <Block variant="outlined" padding={12}>
+                <Flexbox gap={8}>
+                  <Text fontSize={13} strong>{t("第 2 步 · 生成并粘贴配对链接")}</Text>
+                  <Text type="secondary" fontSize={12}>{t("在机器上运行 kettu pair -y 生成链接（不加 -y 时机器终端会询问是否批准，须在终端确认）。")}</Text>
+                  <Field label={t("Kettu 配对链接")} htmlFor={`${field}-kettu-link`} help={t("在设备上运行 kettu pair 生成链接（5 分钟内有效），粘贴后云端立即完成配对；自建中继或直连地址包含在链接里、免账号。官方中继还需先完成第 1 步同一 Kettu 账号登录（设备已登录不算，平台作为连接方也要证明账号）。")}>
+                  <Input id={`${field}-kettu-link`} name="kettuLink" type="password" required={!peer} placeholder={peer ? t("留空保持不变，填新链接重新配对") : "https://kettu.sh/pair#…"} autoComplete="off" onChange={(event) => { const v = event.target.value.trim(); if (v) { setKettuLinkAt(Date.now()); setKettuNow(Date.now()); try { const raw = atob((v.split("#")[1] || v).replace(/-/g, "+").replace(/_/g, "/")); setKettuRoute(/relay\.kettu\.sh/.test(raw) ? "official" : /https?:\/\//.test(raw) ? "own" : "direct"); } catch { setKettuRoute(""); } } else { setKettuLinkAt(0); setKettuRoute(""); } }} />
+                  </Field>
+                  {kettuRoute && <Text type="secondary" fontSize={12}>{kettuRoute === "official" ? t("已识别：官方中继 — 需要第 1 步登录同一 Kettu 账号") : kettuRoute === "own" ? t("已识别：自建中继 — 跳过登录，直接添加") : t("已识别：直连 — 跳过登录，直接添加")}</Text>}
+                  {kettuLinkAt > 0 && <Text type={kettuLeft > 0 ? "secondary" : "danger"} fontSize={12}>{kettuLeft > 0 ? t("链接已粘贴，请在 {{m}}:{{s}} 内点添加（按粘贴时刻估算，链接实际生成时刻更早）", { m: Math.floor(kettuLeft / 60), s: String(kettuLeft % 60).padStart(2, "0") }) : t("可能已超过 5 分钟，请在机器上重新运行 kettu pair -y 生成新链接")}</Text>}
+                  {peer?.channels?.kettu && <Text type="secondary" fontSize={12}>{t("Kettu 通道")}{peer.channels.kettu.relay ? ` · ${peer.channels.kettu.relay}` : ""}{peer.channels.kettu.hostId ? ` · ${peer.channels.kettu.hostId}` : ""}</Text>}
+                  <Flexbox horizontal gap={8} align="center"><Button htmlType="button" size="small" variant="outline" onClick={(event) => { const form = (event.currentTarget as HTMLElement).closest("form"); const fd = form ? new FormData(form) : null; setTestResult("kettu", t("测试中…")); void api<{ ok: boolean; route?: string; relays?: string[]; error?: string }>("/api/clients/kettu/test", "POST", { link: String(fd?.get("kettuLink") || "") }).then((r) => setTestResult("kettu", r.ok ? `${t("链接有效")} ${r.route || ""} ${(r.relays || []).join(" ")}` : `${t("连接失败")}：${r.error || ""}`)).catch((e) => setTestResult("kettu", String(e))); }}>{t("测试连接")}</Button>{testResults.kettu && <Text type="secondary" fontSize={12}>{testResults.kettu}</Text>}</Flexbox>
+                </Flexbox>
+              </Block>
+              <Text type="secondary" fontSize={12}>{peer ? t("第 3 步 · 5 分钟内点保存完成配对。测试连接只校验链接格式，不消耗配对码。") : t("第 3 步 · 5 分钟内点添加完成配对。测试连接只校验链接格式，不消耗配对码。")}</Text>
+              <Field label={t("文件落点 sandboxDir")} htmlFor={`${field}-kettu-sandbox`}><Input id={`${field}-kettu-sandbox`} name="kettuSandboxDir" defaultValue={peer?.channels?.kettu?.sandboxDir} placeholder="~/.paseo_term/upload_files" /></Field>
+            </Flexbox>
+            </ChannelCard>
+          )}
+          {(!peer ? kind === "ssh" : true) && (
+            <ChannelCard
+              title="SSH"
+              configured={!!peer?.channels?.ssh}
+              open={!peer || !!openChannels.ssh}
+              onToggle={peer && !peer.channels?.ssh ? () => setOpenChannels((cur) => ({ ...cur, ssh: !cur.ssh })) : undefined}
+            >
+            <Flexbox gap={12}>
+              {credToggle("ssh")}
+              {credOpen.ssh && (credError ? <Text type="danger" fontSize={12}>{credError}</Text> : creds ? <CredentialRows rows={[[t("主机"), creds.ssh?.host ? `${creds.ssh.host}:${creds.ssh.port ?? 22}` : ""], [t("用户"), creds.ssh?.user ?? ""], [creds.ssh?.auth === "password" ? t("SSH 密码") : t("OpenSSH 私钥全文"), creds.ssh?.credential ?? ""]]} /> : <Text type="secondary" fontSize={12}>{t("测试中…")}</Text>)}
               <div className="form-grid-3">
                 <Field label={t("主机")} htmlFor={`${field}-host`}><Input id={`${field}-host`} name="host" required={!peer} defaultValue={peer?.channels?.ssh?.host} /></Field>
                 <Field label={t("端口")} htmlFor={`${field}-port`}><Input id={`${field}-port`} name="port" type="number" required min={1} max={65535} defaultValue={peer?.channels?.ssh?.port ?? 22} /></Field>
@@ -149,10 +339,11 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
                 ? <Field label={t("OpenSSH 私钥全文")} htmlFor={`${field}-private`}><TextArea id={`${field}-private`} name="privateKey" spellCheck={false} required={!peer} placeholder={peer ? t("留空保持不变") : undefined} autoSize={{ minRows: 4, maxRows: 10 }} /></Field>
                 : <Field label={t("密码")} htmlFor={`${field}-pw`}><Input id={`${field}-pw`} name="password" type="password" required={!peer} placeholder={peer ? t("留空保持不变") : undefined} autoComplete="off" /></Field>}
               <Field label={t("主机指纹（可选）")} htmlFor={`${field}-fingerprint`}><Input id={`${field}-fingerprint`} name="fingerprint" placeholder={t("SHA256:…，留空由首次连接记录")} defaultValue={peer?.channels?.ssh?.fingerprint} /></Field>
-              <Flexbox horizontal gap={8} align="center"><Button htmlType="button" size="small" variant="outline" onClick={(event) => { const form = (event.currentTarget as HTMLElement).closest("form"); const fd = form ? new FormData(form) : null; setTestResult(t("测试中…")); void api<{ ok: boolean; banner?: string; error?: string }>("/api/clients/ssh/test", "POST", { host: String(fd?.get("host") || ""), port: Number(fd?.get("port") || 22) }).then((r) => setTestResult(r.ok ? `${t("连接成功")} ${r.banner || ""}` : `${t("连接失败")}：${r.error || ""}`)).catch((e) => setTestResult(String(e))); }}>{t("测试连接")}</Button>{testResult && <Text type="secondary" fontSize={12}>{testResult}</Text>}</Flexbox>
+              <Flexbox horizontal gap={8} align="center"><Button htmlType="button" size="small" variant="outline" onClick={(event) => { const form = (event.currentTarget as HTMLElement).closest("form"); const fd = form ? new FormData(form) : null; setTestResult("ssh", t("测试中…")); void api<{ ok: boolean; banner?: string; error?: string }>("/api/clients/ssh/test", "POST", { host: String(fd?.get("host") || ""), port: Number(fd?.get("port") || 22) }).then((r) => setTestResult("ssh", r.ok ? `${t("连接成功")} ${r.banner || ""}` : `${t("连接失败")}：${r.error || ""}`)).catch((e) => setTestResult("ssh", String(e))); }}>{t("测试连接")}</Button>{testResults.ssh && <Text type="secondary" fontSize={12}>{testResults.ssh}</Text>}</Flexbox>
+              <Field label={t("文件落点 sandboxDir")} htmlFor={`${field}-sandbox`}><Input id={`${field}-sandbox`} name="sandboxDir" defaultValue={peer?.channels?.ssh?.sandboxDir} placeholder="~/.paseo_term/upload_files" /></Field>
             </Flexbox>
+            </ChannelCard>
           )}
-          {(peer ? true : kind === "ssh") && <Field label={t("文件落点 sandboxDir")} htmlFor={`${field}-sandbox`}><Input id={`${field}-sandbox`} name="sandboxDir" defaultValue={peer?.channels?.ssh?.sandboxDir} placeholder="~/.paseo_term/upload_files" /></Field>}
           {peer && (
             <Block variant="outlined" padding={12}>
               <Flexbox gap={12}>
@@ -185,7 +376,7 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
               </Flexbox>
             </Block>
           )}
-          <Feedback error={result.error} />
+          <Feedback inline error={result.error} />
           <Flexbox horizontal justify="flex-end" gap={8}>
             <Button htmlType="button" variant="outline" disabled={result.busy} onClick={onClose}>{t("取消")}</Button>
             <Button htmlType="submit" variant="primary" loading={result.busy} disabled={result.busy}>{result.busy ? t("保存中…") : peer ? t("保存") : t("添加")}</Button>
@@ -197,6 +388,7 @@ function DeviceEditor({ peer, groupPool, onClose, onSaved }: { peer?: Peer; grou
 }
 
 export function DevicePanel({ peers, refresh }: { peers: Peer[]; refresh: () => void }) {
+  const navigate = useNavigate();
   const { t } = useTranslation();
   const [editing, setEditing] = useState<Peer | null>();
   const [deleting, setDeleting] = useState<Peer>();
@@ -229,13 +421,15 @@ export function DevicePanel({ peers, refresh }: { peers: Peer[]; refresh: () => 
                 <Text strong fontSize={14}>{peer.name} · @{peer.atName}</Text>
                 <PeerOnlineDot peer={peer} />{peer.cloud && !peer.cloud.enabled && <Tag color="red">{t("已禁用")}</Tag>}
               </Flexbox>
-              <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>{peer.channels?.paseo && peer.channels?.ssh ? "Paseo+SSH" : peer.channels?.ssh ? "SSH" : "Paseo"} · {peer.cloud ? t("云端直连") : "Adapter"} · {timestamp(peer.lastSeen)}{peer.groups?.length ? ` · ${peer.groups.join(", ")}` : ""}</Text>
+              <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>{[peer.channels?.paseo && "Paseo", peer.channels?.kettu && "Kettu", peer.channels?.ssh && "SSH"].filter(Boolean).join("+") || "Paseo"} · {peer.cloud ? t("云端直连") : "Adapter"} · {timestamp(peer.lastSeen)}{peer.groups?.length ? ` · ${peer.groups.join(", ")}` : ""}</Text>
               {peer.note && <Text type="secondary" fontSize={12} style={{ wordBreak: "break-word" }}>{peer.note}</Text>}
             </Flexbox>
-            <Flexbox horizontal gap={8} justify="flex-end">
+            <Flexbox horizontal gap={4} justify="flex-end" align="center">
               {peer.cloud && <Flexbox horizontal align="center" gap={6}><Text type="secondary" fontSize={12}>{t("启用")}</Text><Switch size="small" checked={!!peer.cloud.enabled} onChange={(checked) => { void api(`/api/peers/${encodeURIComponent(peer.serverId)}`, "PATCH", { enabled: checked }).then(() => saved(uiMessage(checked ? "设备已启用" : "设备已禁用"))); }} /></Flexbox>}
-              <Button htmlType="button" size="small" variant="outline" onClick={() => setEditing(peer)}>{t("编辑")}</Button>
-              <Button htmlType="button" size="small" variant="ghost" danger onClick={() => setDeleting(peer)}>{t("删除")}</Button>
+              <ActionIcon icon={SquareTerminal} size="small" title={t("打开终端")} aria-label={t("打开终端")} onClick={() => navigate(`/terminal?peer=${encodeURIComponent(peer.serverId)}${peer.fsHome ? `&cwd=${encodeURIComponent(peer.fsHome)}` : ""}`)} />
+              <ActionIcon icon={FolderOpen} size="small" title={t("文件")} aria-label={t("文件")} onClick={() => navigate(`/files?peer=${encodeURIComponent(peer.serverId)}`)} />
+              <ActionIcon icon={Pencil} size="small" title={t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(peer)} />
+              <ActionIcon icon={Trash2} size="small" title={t("删除")} aria-label={t("删除")} danger onClick={() => setDeleting(peer)} />
             </Flexbox>
           </Flexbox>
         </Block>

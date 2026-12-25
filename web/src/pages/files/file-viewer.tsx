@@ -108,6 +108,8 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, pe
       }
       if (controller.signal.aborted) return;
       onPatch(tab.id, { data: { ...read, contentB64: "" }, text });
+      // 底部常驻上限说明已移除（用户 2026-12-25）：只在真正触发截停时 Toast 提示一次。
+      if (read.truncated) setMessage(uiMessage("文本预览已按 {{size}} 上限截断。", { size: byteSize(limit) }));
       if (editRead && text !== null && !read.truncated) onPatch(tab.id, { mode: "edit" });
     }
     void read().catch((failure) => { if (!controller.signal.aborted) setError(errorMessage(failure)); })
@@ -205,7 +207,7 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, pe
   const failed = !!error && !data && !loading;
 
   return (
-    <Block variant="outlined" padding={0} style={{ display: "flex", flexDirection: "column", maxHeight: "var(--mesh-file-viewer-max-height, 82dvh)", height: "var(--mesh-file-viewer-height, auto)", minWidth: 0, overflow: "hidden" }}>
+    <Block variant="outlined" padding={0} style={{ display: "flex", flexDirection: "column", maxHeight: "var(--mesh-file-viewer-max-height, 82dvh)", height: "var(--mesh-file-viewer-height, auto)", minHeight: "var(--mesh-file-viewer-min-height, min(560px, 82dvh))", minWidth: 0, overflow: "hidden" }}>
       <div data-preview-header style={{ minWidth: 0, flexShrink: 0, borderBottom: "1px solid var(--lobe-color-border)", padding: "8px 12px" }}>
         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "nowrap" }}>
           <Text as="h2" fontSize={14} strong ellipsis style={{ margin: 0, minWidth: 0, flex: "1 1 auto" }} title={file.path}>{file.name}{draft !== undefined ? " *" : ""}</Text>
@@ -230,7 +232,8 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, pe
       </div>
       <div data-preview-body style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflowY: "auto", overflowX: "hidden", padding: mode === "text" || mode === "edit" ? 0 : 12, overflowWrap: "anywhere" }}>
         <Flexbox gap={12} style={{ flex: 1, minHeight: 0 }}>
-          {!failed && <Feedback error={error} message={loading ? t("正在读取文件…") : message} />}
+          {!failed && <Feedback inline error={error} message={loading ? t("正在读取文件…") : undefined} />}
+          {!failed && !loading && <Feedback message={message} />}
           {failed && (
             <Flexbox gap={10} style={{ padding: 4 }}>
               <Text fontSize={14} style={{ color: "var(--lobe-color-error)" }}>{error}</Text>

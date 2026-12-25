@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
-import { ArrowUpRight, Copy, Globe, Hash, LoaderCircle, MoreHorizontal, Pencil, Route, Sparkles, Trash2 } from "lucide-react";
+import { ArrowUpRight, Copy, Globe, Hash, LoaderCircle, MoreHorizontal, Network, Pencil, Route, Sparkles, Trash2 } from "lucide-react";
 import { ActionIcon, Block, Button, DropdownMenu, Flexbox, Input, Select, Tabs, Tag, Text } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
 import { StaleHashDialog, type CleanedHash } from "@/components/stale-hash-dialog";
@@ -43,10 +43,21 @@ function vncPort(peer: Peer, service: Service) {
   } catch { return 0; }
 }
 
-function serviceUrl(peer: Peer, item: Service) {
+export function serviceUrl(peer: Peer, item: { port: number; path: string; name?: string; created?: number; isPublic?: boolean | number }) {
   // SSH-only devices forward by direct fetch to host:port in the
   // Worker, so the path entry is the same /svc route as Paseo peers.
   return `/svc/${encodeURIComponent(peer.serverId)}/${item.port}${item.path}`;
+}
+
+// SSH devices also get a direct host:port entry (the service port
+// must be publicly reachable); Paseo-only devices have no public
+// host to link to. Protocol follows the probed candidate kind.
+export function directUrl(peer: Peer, port: number, path: string, kind?: string) {
+  if (!peer.channels?.ssh && peer.kind !== "ssh" && peer.cloud?.kind !== "ssh") return "";
+  const host = (peer.channels?.ssh?.host || peer.sshHost || (peer.cloud?.kind === "ssh" ? peer.cloud.host : "") || "").trim();
+  if (!host) return "";
+  const authority = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `${kind === "https" ? "https" : "http"}://${authority}:${port}${path || "/"}`;
 }
 
 // One primary action per row. Hovering or clicking 打开 only opens
@@ -56,8 +67,8 @@ function serviceUrl(peer: Peer, item: Service) {
 // (user ruling; mobile tap likewise just opens the popup). The ⋯
 // menu (hover or click) copies the same links, then edit/delete.
 type AutoAllocateResult = { url: string; hash: string; allocated: boolean };
-function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitle, onEdit, onDelete, onAutoAllocate, autoState, tunnelEntries = true }: {
-  href: string; links: string[]; previewLinks?: string[]; disabled?: boolean; disabledTitle?: string;
+function ServiceActions({ href, links, previewLinks = [], directLink = "", disabled, disabledTitle, onEdit, onDelete, onAutoAllocate, autoState, tunnelEntries = true }: {
+  href: string; links: string[]; previewLinks?: string[]; directLink?: string; disabled?: boolean; disabledTitle?: string;
   tunnelEntries?: boolean;
   onEdit?: () => void; onDelete?: () => void;
   onAutoAllocate?: () => Promise<AutoAllocateResult>;
@@ -79,7 +90,6 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
     : !hashLink && autoState && !autoState.enabled
       ? `${base}（${t("总开关未开启")}）` : base;
   const [allocating, setAllocating] = useState<"" | "open" | "copy">("");
-  const [blockedUrl, setBlockedUrl] = useState("");
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
@@ -107,12 +117,11 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
     // the known link locally without a backend/CF round-trip.
     // Lease renewal happens server-side on hash access anyway.
     if (hashLink) { setOpenMenu(false); open(hashLink); return; }
-    allocatingRef.current = true; setAllocating("open"); setBlockedUrl(""); setOpenMenu(true);
+    allocatingRef.current = true; setAllocating("open"); setOpenMenu(true);
     void onAutoAllocate()
       .then((result) => {
         if (!result.url) throw new Error(t("自动分配未返回链接"));
-        const win = window.open(result.url, "_blank", "noopener,noreferrer");
-        if (!win) setBlockedUrl(result.url);
+        window.open(result.url, "_blank", "noopener,noreferrer");
       })
       .catch(() => {})
       .finally(() => { allocatingRef.current = false; setAllocating(""); setOpenMenu(false); });
@@ -142,6 +151,7 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
   };
   const loadingIcon = <LoaderCircle size={14} style={{ animation: "spin 1s linear infinite" }} />;
   const openItems = [
+    ...(directLink ? [{ key: "open-direct", label: t("IP:端口直连链接"), icon: <Network size={14} />, disabled: !!allocating, onClick: () => open(directLink) }] : []),
     { key: "open-path", label: t("路径链接"), icon: <Route size={14} />, disabled: !href || !!allocating, onClick: () => open(href) },
     ...(tunnelEntries ? [
       { key: "open-subdomain", label: t("子域链接"), icon: <Globe size={14} />, disabled: !subdomainLink || !!allocating, onClick: () => open(subdomainLink) },
@@ -150,6 +160,7 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
     ...(tunnelEntries && onAutoAllocate ? [{ key: "open-auto", label: allocating === "open" ? t("正在自动分配 hash…") : autoLabel(t("自动分配链接")), icon: allocating === "open" ? loadingIcon : <Sparkles size={14} />, disabled: autoBlocked || !!allocating, closeOnClick: false, onClick: autoOpen }] : []),
   ];
   const items = [
+    ...(directLink ? [{ key: "copy-direct", label: t("复制 IP:端口直连链接"), icon: <Copy size={14} />, disabled: !!allocating, onClick: () => copy(directLink) }] : []),
     { key: "copy-path", label: t("复制路径链接"), icon: <Copy size={14} />, disabled: !pathLink || !!allocating, onClick: () => copy(pathLink) },
     ...(tunnelEntries ? [
       { key: "copy-subdomain", label: t("复制子域链接"), icon: <Copy size={14} />, disabled: !subdomainLink || !!allocating, onClick: () => copy(subdomainLink) },
@@ -174,7 +185,6 @@ function ServiceActions({ href, links, previewLinks = [], disabled, disabledTitl
         <ActionIcon icon={MoreHorizontal} size="small" title={t("更多操作")} aria-label={t("更多操作")} />
       </DropdownMenu>
       {copied && <Text type="secondary" fontSize={12}>{t("已复制")}</Text>}
-      {blockedUrl && <a href={blockedUrl} target="_blank" rel="noopener noreferrer" onClick={() => setBlockedUrl("")} style={{ fontSize: 12 }}>{t("点此打开已分配链接")}</a>}
     </Flexbox>
   );
 }
@@ -309,7 +319,7 @@ function ServiceEditor({ peer, item, preset, onClose, onSaved }: { peer: Peer; i
               />
             </Field>
           )}
-          <Feedback error={result.error} />
+          <Feedback inline error={result.error} />
           <Flexbox horizontal justify="flex-end" gap={8}>
             <Button htmlType="button" variant="outline" disabled={result.busy} onClick={onClose}>{t("取消")}</Button>
             <Button htmlType="submit" variant="primary" loading={result.busy} disabled={result.busy}>{t("保存")}</Button>
@@ -320,7 +330,7 @@ function ServiceEditor({ peer, item, preset, onClose, onSaved }: { peer: Peer; i
   );
 }
 
-function DeviceServices({ peer }: { peer: Peer }) {
+export function DeviceServices({ peer }: { peer: Peer }) {
   const { t } = useTranslation();
   const list = useResource<ServiceList>(servicePath(peer));
   const emit = useBusRefresh(["preview-hash:changed", "svc-settings:changed"], list.reload);
@@ -334,6 +344,7 @@ function DeviceServices({ peer }: { peer: Peer }) {
   const [tab, setTab] = useState<string | null>(null);
   const result = useAction();
   const sshOnly = isSshOnlyPeer(peer);
+  const hasKettu = !!peer.channels?.kettu?.enabled;
   const canProbe = !sshOnly && !!peer.cloud?.enabled && peer.cloud.kind === "paseo";
   const canScan = !!peer.cloud?.enabled;
   const runProbe = async (quiet: boolean) => {
@@ -359,8 +370,8 @@ function DeviceServices({ peer }: { peer: Peer }) {
   }, [active, peer.serverId, peer.online, canScan]);
   const capability = probe ?? list.data ?? peer;
   const supported = capability.tunnelSupported;
-  const canOpen = sshOnly || (canProbe && supported === true);
-  const status = sshOnly ? t("SSH 直连转发（服务端口需公网可达）") : !canProbe ? t("此设备需要启用 Cloud Paseo 直连")
+  const canOpen = sshOnly || hasKettu || (canProbe && supported === true);
+  const status = sshOnly ? t("SSH 直连转发（服务端口需公网可达）") : hasKettu && !canProbe ? t("Kettu 转发可用") : !canProbe ? t("此设备需要启用 Cloud Paseo 直连")
     : !peer.online && !probe ? t("离线{{suffix}}", { suffix: supported ? t(" · 上次探测支持隧道") : "" })
       : supported == null ? t("尚未探测隧道") : supported ? t("Paseo 隧道可用") : t("不支持隧道（需要 daemon 0.17.6 或以上）");
   const autoAllocate = async (target: { name?: string; serviceId?: string; port: number }): Promise<AutoAllocateResult> => {
@@ -408,7 +419,8 @@ function DeviceServices({ peer }: { peer: Peer }) {
           </Text>
         )}
       </Block>
-      <Feedback error={result.error || list.error} message={result.message || (list.loading ? t("正在读取服务…") : "")} />
+      <Feedback inline error={list.error} message={list.loading ? t("正在读取服务…") : undefined} />
+      <Feedback error={result.error} message={result.message} />
       <Tabs
         activeKey={activeTab}
         onChange={setTab}
@@ -430,6 +442,7 @@ function DeviceServices({ peer }: { peer: Peer }) {
               </Flexbox>
               <ServiceActions
                 href={href}
+                directLink={directUrl(peer, item.port, item.path, candidates.find((c) => c.port === item.port)?.kind)}
                 links={item.subdomainLinks ?? []} previewLinks={item.previewLinks ?? []}
                 disabled={!href} disabledTitle={status}
                 autoState={list.data?.previewHashAuto}
@@ -466,6 +479,7 @@ function DeviceServices({ peer }: { peer: Peer }) {
                 <Tag color={candidate.registered ? "green" : "default"}>{candidate.registered ? t("已设置") : t("未设置")}</Tag>
                 <ServiceActions
                   href={canOpen ? serviceUrl(peer, { name: "", port: candidate.port, path: "/", created: 0, isPublic: 0 }) : ""}
+                  directLink={directUrl(peer, candidate.port, "/", candidate.kind)}
                   links={candidate.subdomainLinks ?? []} previewLinks={candidate.previewLinks ?? []}
                   disabled={!canOpen} disabledTitle={status}
                   autoState={list.data?.previewHashAuto}

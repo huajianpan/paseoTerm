@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { motion } from "motion/react";
 import { ConfigProvider } from "@lobehub/ui";
 import { App } from "@/app";
+import { MeshToastHost } from "@/components/toast-host";
 import "@/lib/i18n";
 import { initializePwa } from "@/lib/pwa";
 import { preloadHintCatalog } from "@/lib/hint-catalog";
@@ -29,8 +30,9 @@ import contextMenuCss from "@lobehub/ui/css/ContextMenu.css?url";
 import sortableListCss from "@lobehub/ui/css/SortableList.css?url";
 import autoCompleteCss from "@lobehub/ui/css/AutoComplete.css?url";
 import tooltipCss from "@lobehub/ui/css/Tooltip.css?url";
+import toastCss from "@lobehub/ui/css/Toast.css?url";
 
-for (const href of [themeCss, styleCss, consoleShellCss, consoleNavCss, authLayoutCss, chatItemCss, tokenTagCss, selectCss, checkboxCss, switchCss, tabsCss, modalCss, paginationCss, dropdownMenuCss, contextMenuCss, sortableListCss, autoCompleteCss, tooltipCss]) {
+for (const href of [themeCss, styleCss, consoleShellCss, consoleNavCss, authLayoutCss, chatItemCss, tokenTagCss, selectCss, checkboxCss, switchCss, tabsCss, modalCss, paginationCss, dropdownMenuCss, contextMenuCss, sortableListCss, autoCompleteCss, tooltipCss, toastCss]) {
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = href;
@@ -45,6 +47,7 @@ createRoot(document.getElementById("root")!).render(
     <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "")}>
       <ConfigProvider motion={motion}>
         <App />
+        <MeshToastHost />
       </ConfigProvider>
     </BrowserRouter>
   </StrictMode>,

@@ -59,7 +59,8 @@ function CronConfig({ onClose }: { onClose: () => void }) {
             </Flexbox>
           </form>
         )}
-        <Feedback error={resource.error || result.error} message={result.message} />
+        <Feedback inline error={resource.error} />
+        <Feedback error={result.error} message={result.message} />
       </Flexbox>
     </Modal>
   );
@@ -163,7 +164,8 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
         <Button htmlType="button" variant="outline" loading={jobs.refreshing || logs.refreshing} onClick={refresh}>{t("刷新")}</Button>
         <Button htmlType="button" variant="outline" onClick={() => setConfig(true)}>{t("任务全局设置")}</Button>
       </Flexbox>
-      <Feedback message={result.message} error={result.error || jobs.error || (tab === "logs" ? logs.error : "")} />
+      <Feedback inline error={jobs.error || (tab === "logs" ? logs.error : "")} />
+      <Feedback message={result.message} error={result.error} />
       <Tabs
         activeKey={tab}
         onChange={setTab}

@@ -255,7 +255,7 @@ export function App() {
     content = (
       <ConsoleShell brand={brand} tools={tools} navigation={navigation}>
         <Flexbox gap={12} padding={24}>
-          <Feedback error={state.message} />
+          <Feedback inline error={state.message} />
           <div><Button type="primary" onClick={peers.refresh}>{t("重试")}</Button></div>
         </Flexbox>
       </ConsoleShell>
@@ -272,7 +272,7 @@ export function App() {
       >
         <div style={{ width: "100%", minWidth: 0, padding: 0, boxSizing: "border-box", ...(fillMain ? { height: "100%", display: "flex", flexDirection: "column" as const } : {}) }}>
           <Flexbox gap={activePage?.path === "chat" && compact ? 6 : 12} style={fillMain ? { flex: 1, minHeight: 0 } : undefined}>
-            <Feedback error={sessionError} />
+            <Feedback inline error={sessionError} />
             {pages.map(({ path, component }) => {
               const saved = pageLocations[path];
               return saved && <KeptPage key={path} path={path} component={component} location={saved} active={activePage?.path === path} inputs={pageInputs} />;

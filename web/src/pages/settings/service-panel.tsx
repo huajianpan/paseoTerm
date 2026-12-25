@@ -1,9 +1,9 @@
-import { Block, Button, Flexbox, Input, InputPassword, Select, Switch, Table, Tabs, Tag, Text } from "@lobehub/ui";
-import { ArrowUpRight } from "lucide-react";
+import { ActionIcon, Block, Button, Flexbox, Input, InputPassword, Select, Switch, Table, Tabs, Tag, Text } from "@lobehub/ui";
+import { ArrowLeftRight, ArrowUpRight, Pencil, Trash2 } from "lucide-react";
 import { useEffect } from "react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Choice, Field, HelpTip } from "@/components/form-tools";
+import { Choice, ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
 import { StaleHashDialog, type CleanedHash } from "@/components/stale-hash-dialog";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
@@ -49,7 +49,8 @@ export function ServicePanel() {
         <Text type="secondary" fontSize={13}>
           {t("登录后可直接打开任意端口（/svc/设备/端口），无需登记。端口清单打开服务页时自动探测一次，也可手动刷新，不做后台扫描。未登录访客默认打不开，只有设为「公开」的端口可以。公开判定优先级：端口设置 > 设备设置 > 全局默认。")}
         </Text>
-        <Feedback error={resource.error ?? save.error} message={save.message} />
+        <Feedback inline error={resource.error} />
+        <Feedback error={save.error} message={save.message} />
         {!current && !resource.error && <Text type="secondary" fontSize={13}>{t("正在加载…")}</Text>}
         {current && (
           <>
@@ -165,6 +166,9 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
   const [hashSearch, setHashSearch] = useState("");
   const [leaseDays, setLeaseDays] = useState("");
   const [cleanedHashes, setCleanedHashes] = useState<CleanedHash[]>([]);
+  const [formOpen, setFormOpen] = useState(false);
+  const [convertTarget, setConvertTarget] = useState<PreviewMapping | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PreviewMapping | null>(null);
   const showCleaned = (rows?: CleanedHash[]) => {
     if (rows?.length) { setCleanedHashes(rows); resource.reload(); emit("preview-hash:changed"); emit("services:changed"); }
   };
@@ -215,9 +219,8 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
     const targetId = editingId || existingUnlinked?.id || "";
     const answer = await api<{ disabledConflict?: number }>(targetId ? `/api/preview-hash/${targetId}` : "/api/preview-hash", targetId ? "PATCH" : "POST", {
       hash: pickedHash, peerId, port: port ? Number(port) : null, serviceId, note: note.trim(), enabled: true,
-      ...(targetId ? { source: "manual" } : {}),
     });
-    resetForm(); resource.reload(); emit("preview-hash:changed"); emit("services:changed");
+    resetForm(); setFormOpen(false); resource.reload(); emit("preview-hash:changed"); emit("services:changed");
     if (answer.disabledConflict) act.setMessage(t("同一 hash 的旧启用记录已自动停用"));
   }, t("预览 hash 映射已保存"));
 
@@ -227,7 +230,8 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
           <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{bare ? t("预览hash域名") : t("平台预览域名")}</Text>
           <HelpTip label={t("预览hash域名")} help={t("把 Pages 部署的版本号地址（hash.平台主域名）映射到某台设备的服务端口，根路径打开，不需要配置外部域名 DNS。hash 从 Cloudflare Pages 项目的部署列表里复制。没有启用映射的 hash 打开时就是平台面板入口。登录 Cookie 按父域名共享，私密服务打开免换票。占用中的旧版本预览链接会变成服务入口，停用或删除映射即可释放。")} />
         </Flexbox>
-        <Feedback error={resource.error ?? act.error} message={act.message} />
+        <Feedback inline error={resource.error} />
+        <Feedback error={act.error} message={act.message} />
         {data && (
           <>
             <SettingRow
@@ -317,7 +321,7 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                 )}
               >
                 <Flexbox gap={8}>
-                  {!!deployError && <Feedback error={deployError} />}
+                  {!!deployError && <Feedback inline error={deployError} />}
                   {!deployments && !deployError && <Text type="secondary" fontSize={13}>{t("正在加载…")}</Text>}
                   {!!deployments && (
                     <Table<Deployment>
@@ -373,9 +377,10 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                 rowKey="id"
                 dataSource={data.mappings}
                 pagination={false}
-                scroll={{ x: 1020 }}
+                tableLayout="fixed"
+                scroll={{ x: 988 }}
                 columns={[
-                  { title: t("序号"), width: 56, render: (_value, _record, index) => index + 1 },
+                  { title: t("序号"), width: 48, render: (_value, _record, index) => index + 1 },
                   { title: t("预览 hash"), dataIndex: "hash", width: 240, ellipsis: true, render: (value: string) => (
                     <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "nowrap" }}>
                       <span style={{ whiteSpace: "nowrap" }}>{`${value}.${data.platformDomain}`}</span>
@@ -386,18 +391,20 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                     const owner = peers.find((peer) => peer.serverId === m.peerId);
                     return <span style={{ display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>{m.complete ? `@${m.peerAtName || m.peerName}:${m.port}` : "—"}{owner && <PeerOnlineDot peer={owner} />}</span>;
                   } },
-                  { title: t("关联状态"), width: 220, render: (_value, m) => (
+                  { title: t("关联状态"), width: 210, render: (_value, m) => (
                     <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "wrap" }}>
                       {m.serviceId
                         ? <Tag color="green">{t("服务")}：{m.serviceName}</Tag>
                         : m.complete ? <Tag>{t("未关联服务")}</Tag>
                         : <Tag color="orange">{t("未完成")}</Tag>}
-                      {m.source === "auto" && <Tag color="blue">{t("自动")}{m.leaseExpires ? ` · ${t("到期")} ${new Date(m.leaseExpires).toLocaleDateString()}` : ""}</Tag>}
+                      {m.source === "auto"
+                        ? <Tag color="blue">{t("自动")}{m.leaseExpires ? ` · ${t("到期")} ${new Date(m.leaseExpires).toLocaleDateString()}` : ""}</Tag>
+                        : m.complete && <Tag>{t("永久")}</Tag>}
                     </Flexbox>
                   ) },
-                  { title: t("备注"), dataIndex: "note", width: 180, ellipsis: true, render: (value: string) => <span title={value} style={{ whiteSpace: "nowrap" }}>{value}</span> },
-                  { title: t("操作"), width: 220, fixed: "right", render: (_value, m) => (
-                    <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "nowrap" }}>
+                  { title: t("备注"), dataIndex: "note", width: 110, ellipsis: true, render: (value: string) => <span title={value} style={{ whiteSpace: "nowrap" }}>{value}</span> },
+                  { title: t("操作"), width: 200, fixed: "right", render: (_value, m) => (
+                    <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "nowrap" }}>
                       <Switch checked={m.enabled} disabled={!m.complete} onChange={(value) => void act.perform(async () => {
                         const answer = await api<{ disabledConflict?: number }>(`/api/preview-hash/${m.id}`, "PATCH", {
                           hash: m.hash, peerId: m.peerId, port: m.port || null, serviceId: m.serviceId, note: m.note, enabled: value,
@@ -405,20 +412,35 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                         resource.reload(); emit("preview-hash:changed"); emit("services:changed");
                         if (answer.disabledConflict) act.setMessage(t("同一 hash 的旧启用记录已自动停用"));
                       })} />
-                      <Button htmlType="button" size="small" variant="outline" onClick={() => {
-                        setEditingId(m.id); setHash(m.hash); setPort(String(m.port)); setNote(m.note);
+                      <ActionIcon icon={ArrowLeftRight} size="small" title={t("转换")} aria-label={t("转换")} disabled={!m.complete} onClick={() => setConvertTarget(m)} />
+                      <ActionIcon icon={Pencil} size="small" title={t("编辑")} aria-label={t("编辑")} onClick={() => {
+                        setEditingId(m.id); setHash(m.hash); setPort(String(m.port)); setNote(m.note); setFormOpen(true);
                         void loadServices(m.peerId).then(() => { setServiceId(m.serviceId); setServiceKey(m.serviceId); });
-                      }}>{t("编辑")}</Button>
-                      <Button htmlType="button" size="small" variant="outline" onClick={() => void act.perform(async () => {
-                        await api(`/api/preview-hash/${m.id}`, "DELETE"); resource.reload(); emit("preview-hash:changed"); emit("services:changed");
-                      }, t("预览 hash 映射已删除"))}>{t("删除")}</Button>
+                      }} />
+                      <ActionIcon icon={Trash2} size="small" title={t("删除")} aria-label={t("删除")} danger onClick={() => setDeleteTarget(m)} />
                     </Flexbox>
                   ) },
                 ]}
               />
             )}
+            <Flexbox horizontal>
+              <Button htmlType="button" variant="outline" onClick={() => { resetForm(); setFormOpen(true); }}>{t("添加映射")}</Button>
+            </Flexbox>
+            <Modal
+              open={formOpen}
+              onCancel={() => { if (!act.busy) { setFormOpen(false); resetForm(); } }}
+              title={editingId ? t("编辑映射") : t("添加映射")}
+              width="min(100vw - 2rem, 52rem)"
+              footer={(
+                <>
+                  <Button htmlType="button" variant="outline" disabled={act.busy} onClick={() => { setFormOpen(false); resetForm(); }}>{t("取消")}</Button>
+                  <Button htmlType="button" variant="primary" loading={act.busy} disabled={act.busy || !hash.trim()} onClick={saveMapping}>
+                    {editingId ? t("保存") : t("添加映射")}
+                  </Button>
+                </>
+              )}
+            >
             <Flexbox gap={8}>
-              <Text strong fontSize={13}>{editingId ? t("编辑映射") : t("添加映射")}</Text>
               <Flexbox horizontal gap={8} style={{ flexWrap: "wrap" }}>
                 <div style={{ flex: "1 1 10rem" }}>
                   <Field label={t("预览 hash")}>
@@ -513,13 +535,42 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                 </div>
               </Flexbox>
               <Text type="secondary" fontSize={12}>{t("只填 hash 也能保存（未完成记录不能启用，可在服务菜单里被选择关联）。选择已设置的服务时按记录 id 关联：服务那边改了端口，这边自动跟随；改 hash，服务那边自动看到新 hash。")}</Text>
-              <Flexbox horizontal justify="flex-end" gap={8}>
-                {!!editingId && <Button htmlType="button" variant="outline" onClick={resetForm}>{t("取消")}</Button>}
-                <Button htmlType="button" variant="primary" loading={act.busy} disabled={act.busy || !hash.trim()} onClick={saveMapping}>
-                  {editingId ? t("保存") : t("添加映射")}
-                </Button>
-              </Flexbox>
             </Flexbox>
+            </Modal>
+            {!!convertTarget && (
+              <ConfirmAction
+                title={t("转换")}
+                description={convertTarget.source === "auto"
+                  ? t("是否将当前预览 hash 绑定策略调整为永久？")
+                  : t("是否将当前预览 hash 绑定策略调整为临时？")}
+                label={t("转换")}
+                danger={false}
+                onClose={() => setConvertTarget(null)}
+                action={async () => {
+                  const target = convertTarget;
+                  const toAuto = target.source !== "auto";
+                  await api(`/api/preview-hash/${target.id}`, "PATCH", {
+                    hash: target.hash, peerId: target.peerId, port: target.port || null,
+                    serviceId: target.serviceId, note: target.note, enabled: target.enabled,
+                    source: toAuto ? "auto" : "manual",
+                  });
+                  resource.reload(); emit("preview-hash:changed"); emit("services:changed");
+                  act.setMessage(toAuto ? t("绑定策略已调整为临时") : t("绑定策略已调整为永久"));
+                }}
+              />
+            )}
+            {!!deleteTarget && (
+              <ConfirmAction
+                title={t("删除预览 hash 映射")}
+                description={t("确定删除预览 hash {{hash}} 的映射吗？", { hash: deleteTarget.hash })}
+                onClose={() => setDeleteTarget(null)}
+                action={async () => {
+                  await api(`/api/preview-hash/${deleteTarget.id}`, "DELETE");
+                  resource.reload(); emit("preview-hash:changed"); emit("services:changed");
+                  act.setMessage(t("预览 hash 映射已删除"));
+                }}
+              />
+            )}
           </>
         )}
       </Flexbox>

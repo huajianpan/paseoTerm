@@ -281,13 +281,13 @@ console.log("== @ parsing ==");
 {
   const peers = await listPeers(env);
   const single = parseMentions("@b 帮忙看看", peers);
-  check("single @b", single.targets.length === 1 && single.targets[0].serverId === "srv_iKia7rXG1fnD", single.mentions);
+  check("single @b", single.targets.length === 1 && single.targets[0].serverId === "srv_demo_b", single.mentions);
   const all = parseMentions("@all 跑测试", peers);
   check("@all -> 3 targets", all.targets.length === 3, all.targets.length);
   const grp = parseMentions("@group:core 巡检", peers);
   const grpIds = grp.targets.map((t) => t.serverId).sort();
   check("@group:core -> muse + b",
-    JSON.stringify(grpIds) === JSON.stringify(["srv_iKia7rXG1fnD", "srv_yQkgP0HbFzXl"]), grpIds);
+    JSON.stringify(grpIds) === JSON.stringify(["srv_demo_b", "srv_demo_hub"]), grpIds);
   const none = parseMentions("普通聊天没有@", peers);
   check("no mention -> 0 targets", none.targets.length === 0);
 }
@@ -308,7 +308,7 @@ console.log("== CLOUDPEER route, platform validation and skill pins ==");
   const explicitTargets = routeMessageTargets(explicitPeer.targets, "@b 看磁盘", explicitPeer.isExec, "chat");
   check("CLOUDPEER: explicit @peer chat routes to the cloud role; the mention itself still parses to the peer",
     explicitTargets.length === 1 && explicitTargets[0].serverId === CLOUD_ROLE_ID
-      && explicitPeer.targets.length === 1 && explicitPeer.targets[0].serverId === "srv_iKia7rXG1fnD");
+      && explicitPeer.targets.length === 1 && explicitPeer.targets[0].serverId === "srv_demo_b");
 
   const explicitCloud = parseDispatch("@云端 列任务", peers);
   check("CLOUDPEER: @云端 resolves to the virtual platform role",
@@ -457,10 +457,10 @@ console.log("== exec parsing (all forms) ==");
   const peers = await listPeers(env);
   const f1 = parseDispatch("@b /exec ls", peers);
   check("'@b /exec ls' -> exec, target b, command 'ls'",
-    f1.isExec && f1.targets.length === 1 && f1.targets[0].serverId === "srv_iKia7rXG1fnD" && f1.prompt === "ls", f1);
+    f1.isExec && f1.targets.length === 1 && f1.targets[0].serverId === "srv_demo_b" && f1.prompt === "ls", f1);
   const f2 = parseDispatch("/exec @a ls", peers);
   check("'/exec @a ls' -> exec, target a, command 'ls'",
-    f2.isExec && f2.targets.length === 1 && f2.targets[0].serverId === "srv_o8CtnstfictY" && f2.prompt === "ls", f2);
+    f2.isExec && f2.targets.length === 1 && f2.targets[0].serverId === "srv_demo_a" && f2.prompt === "ls", f2);
   const f3 = parseDispatch("@all /exec ls", peers);
   check("'@all /exec ls' -> exec, 3 targets, command 'ls'",
     f3.isExec && f3.targets.length === 3 && f3.prompt === "ls", f3);
@@ -621,7 +621,7 @@ console.log("== phase2: model combobox + hover copy chip (page pins) ==");
 
 console.log("== offline peer -> cloud role only (skip moved into the agent layer) ==");
 {
-  await markPeerOnline(env, "srv_iKia7rXG1fnD", false);
+  await markPeerOnline(env, "srv_demo_b", false);
   const before = dispatches.length;
   const r = await call("/api/messages", { method: "POST", token: "test-token-123", body: { sender: "user", text: "@b 在吗" } });
   const d = await r.json();
@@ -632,7 +632,7 @@ console.log("== offline peer -> cloud role only (skip moved into the agent layer
   check("offline routing posts no notice card; the only batch reply is the cloud run's own result",
     !msgs.some((m) => m.batchId === d.tasks[0].batchId && m.kind === "notice")
       && msgs.filter((m) => m.batchId === d.tasks[0].batchId && m.kind === "result" && m.sender === "云端").length === 1);
-  await markPeerOnline(env, "srv_iKia7rXG1fnD", true);
+  await markPeerOnline(env, "srv_demo_b", true);
 }
 
 console.log("== exec batch + stale sweep -> timeout fan-in ==");
@@ -663,7 +663,7 @@ let mixedBatch;
 
 console.log("== presence: ping refresh + effective-online window ==");
 {
-  const A = "srv_o8CtnstfictY";
+  const A = "srv_demo_a";
   await markPeerOnline(env, A, true, Date.now() - 120000); // flag=1 but last_seen 120s ago
   let peers = await listPeers(env);
   check("stale last_seen -> effective offline despite flag=1",
@@ -956,7 +956,7 @@ console.log("== phase2: adapter sandbox (unit) ==");
   check("adapter chunk size is 192 KiB", ADP_CHUNK === 196608, ADP_CHUNK);
 }
 
-const MUSE_ID = "srv_yQkgP0HbFzXl", A_ID = "srv_o8CtnstfictY", B_ID = "srv_iKia7rXG1fnD";
+const MUSE_ID = "srv_demo_hub", A_ID = "srv_demo_a", B_ID = "srv_demo_b";
 const room = new MeshRoom({ waitUntil: (p) => { if (p && p.catch) p.catch(() => {}); } }, env);
 
 console.log("== CLOUDSMART: natural-language multi-peer task fan-out ==");
@@ -2302,13 +2302,13 @@ console.log("== deletefix: seed peers must NOT resurrect after deletion ==");
   await ensureInit(env2);
   check("pristine install (no peers, no history) seeds 3 peers",
     (await listPeers(env2)).length === 3, (await listPeers(env2)).length);
-  const del = await callEnv(env2, "/api/peers/srv_iKia7rXG1fnD", { method: "DELETE", token: "test-token-123" });
+  const del = await callEnv(env2, "/api/peers/srv_demo_b", { method: "DELETE", token: "test-token-123" });
   check("seed peer @b deleted via API", del.status === 200, del.status);
   _resetInit(); // cold start
   await ensureInit(env2);
   const peers2 = await listPeers(env2);
   check("after cold start the deleted seed peer stays deleted",
-    peers2.length === 2 && !peers2.some((p) => p.serverId === "srv_iKia7rXG1fnD"),
+    peers2.length === 2 && !peers2.some((p) => p.serverId === "srv_demo_b"),
     peers2.map((p) => p.serverId));
 
   // non-pristine: history exists, peers table empty -> no re-seed

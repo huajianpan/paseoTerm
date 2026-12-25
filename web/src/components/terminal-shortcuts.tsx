@@ -5,8 +5,9 @@ import { ActionIcon, Block, Button, ConfigProvider, Flexbox, Input, Segmented, S
 import { Modal } from "@/components/page-dialogs";
 import { motion } from "motion/react";
 import { Field } from "@/components/form-tools";
+import { Feedback } from "@/components/page-tools";
 import { api } from "@/lib/api";
-import { renderUiMessage, uiMessage, type UiMessage } from "@/lib/message";
+import { uiMessage, type UiMessage } from "@/lib/message";
 import {
   hasLocalTerminalShortcuts, isValidShortcutCommand, loadTerminalShortcuts, MAX_TERMINAL_SHORTCUT_COMMAND, MAX_TERMINAL_SHORTCUT_NAME,
   MAX_TERMINAL_SHORTCUTS, parseTerminalShortcuts, saveTerminalShortcuts, shortcutSummary, TERMINAL_SHORTCUT_KEYS,
@@ -314,7 +315,7 @@ export function TerminalShortcuts({ onActivate, manageOpen, onManageOpenChange, 
           })}
         </div>
       </div>
-      {notice && <Text className="mesh-term-shortcut-notice" role="status" fontSize={13}>{renderUiMessage(notice, t)}</Text>}
+      <Feedback placement="top" message={notice} />
       {document.fullscreenElement ? <ConfigProvider motion={motion}>{manager}</ConfigProvider> : manager}
     </>
   );

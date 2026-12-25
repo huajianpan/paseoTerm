@@ -61,7 +61,7 @@ export async function runDommapPins(check) {
   check("DOMMAP settings default to the dual-domain pool and platform domain",
     JSON.stringify(DEFAULT_SERVICE_DOMAINS) === JSON.stringify(["svc.example.com"]) && DEFAULT_PLATFORM_DOMAIN === "paseoterm.svc.example.com");
   check("DOMMAP forwarded host prefers x-forwarded-host and strips ports",
-    forwardedHost(new Headers({ host: "ignored.test", "x-forwarded-host": "Alpha-3000.example.com:443" })) === "alpha-3000.example.com"
+    forwardedHost(new Headers({ host: "ignored.test", "x-forwarded-host": "Alpha-3000.example.com.BEST:443" })) === "alpha-3000.example.com"
       && forwardedHost(new Headers({ host: "fallback.test:8443" })) === "fallback.test");
 
   const parsed = parseServiceHost("Alpha-Box-4000.example.com.", POOL);
@@ -352,13 +352,13 @@ export async function runDommapPins(check) {
 
     const parentCookie = await _dommapForTests.issueDommapParentCookie(env, { serviceDomains: POOL, platformDomain: "paseoterm.example.com" });
     check("DOMMAP login-time parent cookie is scoped to the platform registrable domain",
-      /mesh_svc=/.test(parentCookie) && /Domain=\.example\.best/i.test(parentCookie) && /Path=\//i.test(parentCookie)
+      /mesh_svc=/.test(parentCookie) && /Domain=\.example.com\.best/i.test(parentCookie) && /Path=\//i.test(parentCookie)
         && /HttpOnly/i.test(parentCookie) && /Secure/i.test(parentCookie) && /SameSite=Lax/i.test(parentCookie));
     const parentCall = await service("grafana-3000.example.com", "/dash", { headers: { cookie: cookiePair(parentCookie) } });
     const qzzParent = await service("only-qzz-9090.svc.example.com", "/dash", {
       headers: { cookie: cookiePair(parentCookie), accept: "text/html" },
     });
-    check("DOMMAP mesh_svc auto-auth works on example and does not apply to qzz",
+    check("DOMMAP mesh_svc auto-auth works on example.com and does not apply to qzz",
       parentCall.status === 200 && qzzParent.status === 302);
     const platformWithParent = await api("/api/peers", { headers: { cookie: cookiePair(parentCookie) } });
     check("DOMMAP mesh_svc never authenticates the platform API", platformWithParent.status === 401);
@@ -370,17 +370,17 @@ export async function runDommapPins(check) {
     });
     const loginParent = responseCookie(v2Login, "mesh_svc");
     check("DOMMAP V2 login sets mesh_svc alongside the host-only platform session",
-      v2Login.status === 200 && !!loginParent && /Domain=\.example\.best/i.test(loginParent)
+      v2Login.status === 200 && !!loginParent && /Domain=\.example.com\.best/i.test(loginParent)
         && setCookies(v2Login).some((value) => value.startsWith(WEB_UI_SESSION_COOKIE) && !/Domain=/i.test(value)));
     const v2Logout = await api("/api/session", { method: "DELETE", headers: { origin: PLATFORM } });
     const clearedParent = responseCookie(v2Logout, "mesh_svc");
     check("DOMMAP V2 logout clears mesh_svc on the same parent domain", v2Logout.status === 204
-      && /Max-Age=0/i.test(clearedParent) && /Domain=\.example\.best/i.test(clearedParent));
+      && /Max-Age=0/i.test(clearedParent) && /Domain=\.example.com\.best/i.test(clearedParent));
     const classicLogin = await api("/api/login", {
       method: "POST", headers: { "content-type": "application/json" }, body: { token: TOKEN },
     });
     check("DOMMAP legacy login also seeds mesh_svc", classicLogin.status === 200
-      && /Domain=\.example\.best/i.test(responseCookie(classicLogin, "mesh_svc")));
+      && /Domain=\.example.com\.best/i.test(responseCookie(classicLogin, "mesh_svc")));
 
     const beforeDisabled = svcCalls().length;
     const disablePool = await api("/api/services/settings", {

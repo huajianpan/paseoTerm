@@ -108,7 +108,8 @@ function CatalogEditor({ mode, item, onSaved, onClose, onDelete, onTest }: {
               {item && <Button htmlType="button" variant="ghost" danger disabled={result.busy} onClick={onDelete}>{t("删除")}</Button>}
               <Button htmlType="button" variant="ghost" onClick={onClose}>{t("关闭")}</Button>
             </Flexbox>
-            <Feedback error={result.error} message={tools.length ? t("连接成功 · {{count}} 个工具", { count: tools.length }) : result.message} />
+            <Feedback error={result.error} message={tools.length ? undefined : result.message} />
+            {!!tools.length && <Feedback inline message={t("连接成功 · {{count}} 个工具", { count: tools.length })} />}
             {tools.slice(page * 15, (page + 1) * 15).map((tool, index) => (
               <div key={`${tool.name}-${index}`} style={{ wordBreak: "break-word" }}>
                 <Text code fontSize={14}>{tool.name}</Text>
@@ -158,7 +159,8 @@ export function CatalogPanel({ mode }: { mode: Mode }) {
         <Button htmlType="button" variant="outline" loading={list.refreshing || tags.refreshing} onClick={refresh}>{t("刷新")}</Button>
         {mode === "skills" && <Button htmlType="button" variant="outline" disabled={result.busy} onClick={() => void result.perform(async () => setBuiltin(await api<Item>(`${config.path}/mesh-platform`)))}>{t("查看内置技能")}</Button>}
       </Flexbox>
-      <Feedback error={result.error || list.error || tags.error} message={result.message} />
+      <Feedback inline error={list.error || tags.error} />
+      <Feedback error={result.error} message={result.message} />
       {mode === "snippets" && (
         <div className="form-grid">
           <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("搜索标题、标签或内容")} aria-label={t("搜索代码片段")} />

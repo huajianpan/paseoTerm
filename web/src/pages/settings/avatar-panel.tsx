@@ -57,7 +57,8 @@ export function AvatarPanel() {
             </Flexbox>
           );
         })}
-        <Feedback error={action.error || resource.error || undefined} message={action.message} />
+        <Feedback inline error={resource.error || undefined} />
+        <Feedback error={action.error || undefined} message={action.message} />
       </Flexbox>
     </Block>
   );

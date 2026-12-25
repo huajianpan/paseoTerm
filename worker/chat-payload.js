@@ -92,6 +92,7 @@ export function normalizeChatAttachments(value, prose) {
     return {
       sessionId, peerId: terminal.peerId, device: terminal.device,
       cwd: terminal.cwd, status: terminal.status, createdAt: terminal.createdAt,
+      ...(Number.isSafeInteger(terminal.mark) && terminal.mark > 0 ? { mark: terminal.mark } : {}),
       output: terminal.output, truncated: terminal.truncated,
     };
   });

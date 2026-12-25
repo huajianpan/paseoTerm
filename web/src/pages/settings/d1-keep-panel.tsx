@@ -82,7 +82,7 @@ export function D1KeepPanel({ active }: { active: boolean }) {
             </Flexbox>
           ) : <Text type="secondary" fontSize={13}>{usage.loading ? t("正在读取 D1 用量…") : t("当前没有 D1 用量数据")}</Text>}
         </div>
-        <Feedback error={usage.error || undefined} />
+        <Feedback inline error={usage.error || undefined} />
         <Flexbox horizontal gap={8} align="center" style={{ flexWrap: "wrap" }}>
           <Button htmlType="button" variant="outline" loading={usage.refreshing} onClick={refreshUsage}>{t("刷新用量")}</Button>
           {resource.data?.d1CleanupHelp && (
@@ -104,7 +104,8 @@ export function D1KeepPanel({ active }: { active: boolean }) {
                 </Field>
               ))}
             </div>
-            <Feedback error={action.error || resource.error || undefined} message={action.message} />
+            <Feedback inline error={resource.error || undefined} />
+            <Feedback error={action.error || undefined} message={action.message} />
             <div><Button htmlType="submit" variant="primary" loading={action.busy} disabled={resource.loading || action.busy || !fields.length}>{t("保存 D1 设置")}</Button></div>
           </Flexbox>
         </form>

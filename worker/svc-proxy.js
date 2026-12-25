@@ -8,12 +8,61 @@ const headerTimeoutMs = 30000;
 const tokenPattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const hopHeaders = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 
-export function svcError(status, title, detail, code = "") {
-  const headers = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+function escapeHtml(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// Shared platform notice page for every Worker-generated HTML error
+// (tunnel down, direct-connect failure, bad mapping, ticket errors…).
+// The branding makes clear the page comes from PaseoTerm itself,
+// not from the target service behind the proxy.
+export function platformErrorPage(status, title, detail, { code = "", home = false, device = "", port = 0 } = {}) {
+  const deviceLabel = String(device || "").trim().slice(0, 128);
+  const portNumber = Number(port);
+  const targetParts = [];
+  if (deviceLabel) targetParts.push(`设备 <strong>${escapeHtml(deviceLabel)}</strong>`);
+  if (Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535) targetParts.push(`端口 <strong>${portNumber}</strong>`);
+  const targetLine = targetParts.length ? `<div class="target">${targetParts.join(" · ")}</div>` : "";
+  const headers = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" };
   if (code) headers["x-mesh-error-code"] = code;
-  return new Response(`<!doctype html><html lang="zh"${code ? ` data-error-code="${code}"` : ""}><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${detail}</p><p><a href="/">返回 PaseoTerm</a></p></main></html>`, {
-    status, headers,
-  });
+  const html = `<!doctype html><html lang="zh"${code ? ` data-error-code="${escapeHtml(code)}"` : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · PaseoTerm</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#f4f5f7;color:#1c1e21}
+.card{width:100%;max-width:440px;background:#fff;border:1px solid #e3e5e8;border-radius:16px;padding:28px 28px 24px;box-shadow:0 12px 40px rgba(0,0,0,.08);text-align:center}
+.brand{display:flex;align-items:center;justify-content:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:.2px}
+.brand svg{width:26px;height:26px;border-radius:7px;background:#0d9488;color:#fff;padding:4px}
+.chip{display:inline-block;margin-top:18px;padding:2px 10px;border-radius:999px;background:#fef2f2;color:#b91c1c;font-size:12px;font-weight:600}
+h1{margin:10px 0 0;font-size:20px;line-height:1.4}
+p{margin:10px 0 0;font-size:14px;line-height:1.7;color:#5b6068;overflow-wrap:anywhere}
+.target{display:inline-block;margin-top:14px;padding:6px 12px;border-radius:999px;background:#f4f5f7;font-size:13px;color:#5b6068;overflow-wrap:anywhere}
+.target strong{color:#1c1e21;font-weight:650}
+.actions{display:flex;gap:10px;justify-content:center;margin-top:20px;flex-wrap:wrap}
+.btn{display:inline-block;padding:9px 18px;border-radius:10px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;border:1px solid #d8dbdf;background:#fff;color:#1c1e21;font-family:inherit}
+.btn.primary{background:#0d9488;border-color:#0d9488;color:#fff}
+@media(prefers-color-scheme:dark){body{background:#101214;color:#eceef1}.card{background:#1a1d20;border-color:#2b2f34;box-shadow:0 12px 40px rgba(0,0,0,.45)}.chip{background:#3a1d1d;color:#f87171}p{color:#a7adb6}.target{background:#22262a;color:#a7adb6}.target strong{color:#eceef1}.btn{background:#22262a;border-color:#343a40;color:#eceef1}.btn.primary{background:#0d9488;border-color:#0d9488;color:#fff}}
+</style></head><body><main class="card">
+<div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg>PaseoTerm</div>
+<div class="chip">平台提示 · HTTP ${status}</div>
+<h1>${escapeHtml(title)}</h1>
+${targetLine}
+<p>${escapeHtml(detail)}</p>
+<div class="actions"><button class="btn primary" onclick="location.reload()">重新加载</button>${home ? `<a class="btn" href="/">返回 PaseoTerm</a>` : ""}</div>
+</main></body></html>`;
+  return new Response(html, { status, headers });
+}
+
+// code may be a plain string (legacy) or { code, device, port } so
+// dispatch sites can show which device/port the notice is about.
+export function svcError(status, title, detail, code = "") {
+  const opts = code && typeof code === "object" ? code : { code };
+  return platformErrorPage(status, title, detail, { ...opts, home: true });
+}
+
+// Display label for a peer row ({ at_name/atName, name }): "@at" when
+// an @-name exists, else the plain device name.
+export function peerDeviceLabel(peer) {
+  const at = String(peer?.at_name || peer?.atName || "").trim();
+  if (at) return (at.startsWith("@") ? at : `@${at}`).slice(0, 128);
+  return String(peer?.name || "").trim().slice(0, 128);
 }
 
 export function parseSvcRoute(pathname) {
@@ -49,7 +98,7 @@ function requestHeaders(request, port, meshToken, upstreamHost = "127.0.0.1", up
   for (const name of [...headers.keys()]) {
     if (/^(cf-|x-forwarded-|sec-websocket-)/.test(name)) headers.delete(name);
   }
-  for (const name of ["x-mesh-token", "x-mesh-dommap", "forwarded", "x-real-ip", "expect", "referer"]) headers.delete(name);
+  for (const name of ["x-mesh-token", "x-mesh-dommap", "x-mesh-device-label", "forwarded", "x-real-ip", "expect", "referer"]) headers.delete(name);
   if (headers.get("authorization") === `Bearer ${meshToken}`) headers.delete("authorization");
   const cookies = (headers.get("cookie") || "").split(";").map((part) => part.trim())
     .filter((part) => part.includes("=") && !meshCookie(part.slice(0, part.indexOf("="))));
@@ -580,8 +629,8 @@ export async function proxySvc(request, route, stream, releaseTunnel, meshToken,
   } catch (error) {
     finish(error);
     return error instanceof SvcTimeout
-      ? svcError(504, "等待服务响应超时", "请检查目标服务是否正常运行，然后重试。")
-      : svcError(502, ws ? "WebSocket 连接未建立" : "无法读取服务响应", "请检查服务的协议和端口，然后重试。");
+      ? svcError(504, "等待服务响应超时", "请检查目标服务是否正常运行，然后重试。", { device: route.device, port: route.port })
+      : svcError(502, ws ? "WebSocket 连接未建立" : "无法读取服务响应", "请检查服务的协议和端口，然后重试。", { device: route.device, port: route.port });
   } finally {
     clearTimeout(timer);
   }
@@ -602,7 +651,7 @@ export function validUpstreamHost(host) {
 
 export async function proxySvcDirect(request, route, host, scheme, meshToken) {
   const upstreamHost = validUpstreamHost(host);
-  if (!upstreamHost) return svcError(502, "SSH 主机地址无效", "该设备的 SSH 主机地址无法用于直连转发，请检查设备配置。", "direct_host_invalid");
+  if (!upstreamHost) return svcError(502, "SSH 主机地址无效", "该设备的 SSH 主机地址无法用于直连转发，请检查设备配置。", { code: "direct_host_invalid", device: route.device, port: route.port });
   const upstreamScheme = scheme === "https" ? "https" : "http";
   const address = upstreamHost.includes(":") ? `[${upstreamHost}]` : upstreamHost;
   // fetch() to a bare IP is rejected by Cloudflare (error 1003), so
@@ -623,12 +672,12 @@ export async function proxySvcDirect(request, route, host, scheme, meshToken) {
     try { await socket?.close(); } catch { /* already closed */ }
     const message = String(error?.message || error || "");
     if (/timeout/i.test(message)) {
-      return svcError(504, "直连服务超时", `连接 ${address}:${route.port} 超时。SSH 设备走公网直连转发，请确认该服务端口已做公网映射且服务正在监听。`, "direct_timeout");
+      return svcError(504, "直连服务超时", `连接 ${address}:${route.port} 超时。SSH 设备走公网直连转发，请确认该服务端口已做公网映射且服务正在监听。`, { code: "direct_timeout", device: route.device, port: route.port });
     }
     if (/certificate|tls|ssl|handshake/i.test(message)) {
-      return svcError(502, "目标服务证书校验失败", `直连 ${address}:${route.port} 的 HTTPS 证书无法校验（自签或过期证书不受支持）。请为服务配置受信任证书，或改用 HTTP 端口。`, "direct_tls_failed");
+      return svcError(502, "目标服务证书校验失败", `直连 ${address}:${route.port} 的 HTTPS 证书无法校验（自签或过期证书不受支持）。请为服务配置受信任证书，或改用 HTTP 端口。`, { code: "direct_tls_failed", device: route.device, port: route.port });
     }
-    return svcError(502, "无法直连服务端口", `连接 ${address}:${route.port} 失败。SSH 设备走公网直连转发：请确认服务正在监听该端口、端口已做公网映射/防火墙放行，且协议（HTTP/HTTPS）正确。`, "direct_connect_failed");
+    return svcError(502, "无法直连服务端口", `连接 ${address}:${route.port} 失败。SSH 设备走公网直连转发：请确认服务正在监听该端口、端口已做公网映射/防火墙放行，且协议（HTTP/HTTPS）正确。`, { code: "direct_connect_failed", device: route.device, port: route.port });
   }
   const writer = socket.writable.getWriter();
   let pending = 0;

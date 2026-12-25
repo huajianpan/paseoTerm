@@ -60,7 +60,7 @@ export function NameDialog({ title, description, initial = "", label, confirm, o
             <label htmlFor={id} style={{ fontSize: 14, fontWeight: 500 }}>{label ?? t("名称")}</label>
             <Input id={id} autoFocus value={value} maxLength={255} disabled={busy} onChange={(event) => setValue(event.target.value)} />
           </Flexbox>
-          <Feedback error={error} />
+          <Feedback inline error={error} />
         </Flexbox>
       </form>
     </Modal>
@@ -106,7 +106,7 @@ export function SamePeerDestinationDialog({ peer, mode, count, initialPath, root
             <Input id={id} value={path} onChange={(event) => setPath(event.target.value)} placeholder={t("绝对路径")} autoComplete="off" />
           </Flexbox>
           {root && <div style={{ maxHeight: "45dvh", overflowY: "auto" }}><FileTree roots={[{ peer, paths: [root] }]} cache={cache} selected={{ peerId: peer.serverId, path }} onOpen={(_peerId, next) => setPath(next)} load={load} /></div>}
-          <Feedback error={error} />
+          <Feedback inline error={error} />
         </Flexbox>
       </form>
     </Modal>
@@ -227,7 +227,7 @@ export function CrossPeerDestinationDialog({ source, mode, items, preferred, row
             );
           })}
           <Pager page={displayed} count={rows.length} size={8} onPage={setPage} />
-          <Feedback error={error} />
+          <Feedback inline error={error} />
         </Flexbox>
       </form>
     </Modal>

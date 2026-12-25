@@ -45,7 +45,7 @@ const platformDomain = (value) => value === "" || domain(value);
 const id = (value) => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 const stamp = int(0, 8_640_000_000_000_000);
 const mode = oneOf("ask", "plan", "auto", "bypass");
-const brand = oneOf("paseo", "ssh");
+const brand = oneOf("paseo", "kettu", "ssh");
 const deviceScope = (value) => {
   if (value === null) return true;
   if (typeof value !== "string") return false;
@@ -64,6 +64,7 @@ const SCOPES = {
     visibility: oneOf("inherit", "public", "private"), allowed_domains: allowedDomainList },
   paseo_cloud_peers: { id, cwd: text(4096), provider: text(128), home: text(4096), files_dir: text(4096), sep: oneOf("/", "\\") },
   ssh_cloud_peers: { id, sandbox_dir: text(4096) },
+  kettu_cloud_peers: { id, sandbox_dir: text(4096), home: text(4096) },
   llm_endpoints: {
     id, name: text(256, 1), base_url: (value) => text(2048, 1)(value) && /^https?:\/\/[^\s]+$/.test(value),
     api_style: oneOf("openai"), models_json: list(500, (value) => fields(value, { name: text(128, 1) })),
@@ -130,7 +131,7 @@ const SCOPES = {
   },
   monitor_config: { json: record, updated: stamp },
 };
-const COLLECTIONS = ["peers", "peer_services", "paseo_cloud_peers", "ssh_cloud_peers", "llm_endpoints", "cron_jobs",
+const COLLECTIONS = ["peers", "peer_services", "paseo_cloud_peers", "kettu_cloud_peers", "ssh_cloud_peers", "llm_endpoints", "cron_jobs",
   "snippets", "cloud_skills", "mcp_servers", "agent_notes", "agent_documents", "conversations", "messages", "agent_runs"];
 const SINGLETONS = ["llm_settings", "cron_settings", "svc_settings", "monitor_config"];
 const JSON_FIELDS = new Set(["groups_json", "models_json", "spec_json", "allowed_domains", "service_domains"]);
@@ -365,6 +366,7 @@ async function readConfig(db, ops) {
     `SELECT ${columns("peer_services")} FROM peer_services ORDER BY peer_id, name`,
     `SELECT ${columns("paseo_cloud_peers")} FROM paseo_cloud_peers ORDER BY id`,
     `SELECT ${columns("ssh_cloud_peers")} FROM ssh_cloud_peers ORDER BY id`,
+    `SELECT ${columns("kettu_cloud_peers")} FROM kettu_cloud_peers ORDER BY id`,
     `SELECT ${columns("llm_endpoints")}, is_default FROM llm_endpoints ORDER BY created, id`,
     `SELECT id, name, peer_id, kind, created, json_remove(spec_json, '$.notification') AS spec_json FROM cron_jobs ORDER BY id`,
     `SELECT ${columns("snippets")} FROM snippets ORDER BY id`,
@@ -441,11 +443,11 @@ function importBatch(db, config, origin, now) {
     extra: { is_public: "CASE incoming.visibility WHEN 'public' THEN 1 ELSE 0 END" },
     filter: `EXISTS (SELECT 1 FROM peers WHERE server_id = incoming.peer_id AND ${peerKind})`,
   }));
-  for (const [table, kind] of [["paseo_cloud_peers", "paseo"], ["ssh_cloud_peers", "ssh"]]) {
+  for (const [table, kind] of [["paseo_cloud_peers", "paseo"], ["kettu_cloud_peers", "kettu"], ["ssh_cloud_peers", "ssh"]]) {
     if (!config[table].length) continue;
     const columns = Object.keys(SCOPES[table]);
     const updates = columns.filter((key) => key !== "id");
-    const modified = kind === "paseo" ? `, updated_at = ${now}` : "";
+    const modified = kind === "ssh" ? "" : `, updated_at = ${now}`;
     add(table, db.prepare(`UPDATE ${table} SET ${assignments(updates, "incoming")}${modified}
       FROM (SELECT ${source(columns)} FROM json_each(?) AS backup) AS incoming
       WHERE ${table}.id = incoming.id AND (${changed(table, updates, "incoming")})

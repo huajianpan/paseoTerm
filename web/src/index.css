@@ -300,6 +300,13 @@ body {
   word-break: break-word;
 }
 
+/* Toast 浮层：长 JSON/URL 任意断行，窄屏不超宽 */
+.mesh-toast { max-width: min(92vw, 26rem); }
+.mesh-toast * {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .mesh-md .lobe-highlighter code,
 .mesh-md .lobe-markdown pre > code {
   counter-reset: mesh-code-line;
@@ -439,18 +446,23 @@ body {
 }
 
 .peer-online-dot[data-state="online"],
-.peer-online-dot[data-state="both"],
 .peer-online-dot[data-state="offline"] {
   inline-size: 8px;
   block-size: 8px;
   flex-basis: 8px;
 }
 
-.peer-online-dot[data-state="online"],
-.peer-online-dot[data-state="both"],
-.peer-online-dot[data-state="paseo"],
-.peer-online-dot[data-state="ssh"] {
+.peer-online-dot[data-online="true"] {
   background: var(--lobe-color-success);
+}
+
+/* Two/three channel letters (PK, PSK…) widen into a pill. */
+.peer-online-dot:not([data-state="online"]):not([data-state="offline"]) {
+  inline-size: auto;
+  min-inline-size: 12px;
+  padding-inline: 3px;
+  border-radius: 999px;
+  letter-spacing: 0.5px;
 }
 
 .mesh-visually-hidden {
@@ -822,6 +834,7 @@ body {
 .mesh-terminal-file-preview {
   --mesh-file-viewer-max-height: 100%;
   --mesh-file-viewer-height: 100%;
+  --mesh-file-viewer-min-height: 0;
   width: min(920px, calc(100vw - 48px));
   height: min(88dvh, 920px);
   min-width: 0;
@@ -1051,13 +1064,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.mesh-term-shortcut-notice {
-  flex-basis: 100%;
-  padding: 0 8px 6px;
-  color: var(--lobe-color-error);
-  overflow-wrap: anywhere;
 }
 
 .mesh-terminal-bottom-bar,
@@ -1665,7 +1671,7 @@ html[data-theme="dark"] .mesh-termbot-composer { background: #1c1c22; border-col
   .lobe-modal-content { width: 100vw !important; max-width: 100vw !important; height: 100dvh !important; max-height: 100dvh !important; margin: 0 !important; border-radius: 0 !important; }
 }
 
-.mesh-file-viewer-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; display: flex; flex-direction: column; min-width: 180px; padding: 6px; border: 1px solid var(--lobe-color-border); border-radius: 12px; background: var(--lobe-color-bg-container); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); }
+.mesh-file-viewer-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; display: flex; flex-direction: column; min-width: 180px; max-height: min(480px, 72dvh); overflow-y: auto; padding: 6px; border: 1px solid var(--lobe-color-border); border-radius: 12px; background: var(--lobe-color-bg-container); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); }
 .mesh-file-viewer-menu button { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: none; border-radius: 8px; background: transparent; color: var(--lobe-color-text); font-size: 13px; text-align: left; cursor: pointer; }
 .mesh-file-viewer-menu button:hover { background: var(--lobe-color-fill-secondary, rgba(127,127,127,.12)); }
 .mesh-file-viewer-menu button:disabled { opacity: .45; cursor: default; }
@@ -1678,3 +1684,11 @@ html[data-theme="dark"] .mesh-termbot-composer { background: #1c1c22; border-col
 .fm-code, .fm-code * { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 .mesh-termbot-msg-actions{display:flex;gap:8px;margin-top:4px}.mesh-termbot-msg-actions button{background:none;border:none;color:var(--lobe-color-text-secondary);font-size:11px;cursor:pointer;padding:2px 4px}
+
+/* 表格表头不换行（映射表及同族表格） */
+.lobe-table th { white-space: nowrap; }
+
+/* 传输进行中：右上角图标呼吸提示（角标计数在组件内） */
+.mesh-transfer-pulse { animation: mesh-transfer-pulse 1.6s ease-in-out infinite; }
+@keyframes mesh-transfer-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .mesh-transfer-pulse { animation: none; } }

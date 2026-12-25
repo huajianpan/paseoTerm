@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Flexbox, Pagination, Text } from "@lobehub/ui";
+import { Alert, Flexbox, Pagination, Text, toast, type ToastPosition } from "@lobehub/ui";
 import i18n from "@/lib/i18n";
 import { renderUiMessage, type UiMessage } from "@/lib/message";
 import { formatDateTime } from "@/lib/time";
@@ -14,17 +14,50 @@ export function PageHeading({ title, children, compact }: { title: string; child
   );
 }
 
-export function Feedback({ error, message, onClose }: { error?: string; message?: UiMessage; onClose?: () => void }) {
-  // 提示条一律可关：没有外部 onClose 时用内部状态自关，避免出现关不掉的错误条
+export function Feedback({ error, message, onClose, inline = false, placement, style }: {
+  error?: string; message?: UiMessage; onClose?: () => void;
+  // Toast 位置；缺省跟随全局 ToastHost（右上角），终端页传 "top" 中上方。
+  placement?: ToastPosition;
+  // inline 外层容器样式（padding/边框等）必须传这里，不要在外面再包一层
+  // div：提示关闭后 Feedback 返回 null，外部容器会残留成空白条占布局。
+  style?: CSSProperties;
+  // inline 仅用于常驻状态（加载中、资源加载失败、表单/弹窗内上下文错误）；
+  // 一次性操作结果默认走 Toast 浮层，不占布局流（用户 2026-12-24）。
+  inline?: boolean;
+}) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState<string | undefined>(undefined);
   const messageText = renderUiMessage(message, t);
   const text = error || messageText;
+  // 同一来源只弹一次：StrictMode 双跑 effect、同一 action 被多处 Feedback
+  // 引用时靠来源引用 + toast id 去重，不堆叠重复提示。
+  const toasted = useRef<{ error?: string; message?: UiMessage }>({});
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => { setDismissed(undefined); }, [text]);
-  if (!text || dismissed === text) return null;
-  const close = () => { setDismissed(text); onClose?.(); };
-  if (error) return <div className="mesh-feedback"><Alert type="error" title={error} showIcon closable onClose={close} /></div>;
-  return <div className="mesh-feedback"><Alert type="info" title={messageText} showIcon closable onClose={close} /></div>;
+  useEffect(() => {
+    if (inline || !text) return;
+    if (error ? toasted.current.error === error : toasted.current.message === message) return;
+    toasted.current = error ? { error } : { message };
+    const options = {
+      title: text,
+      duration: 4000,
+      closable: true,
+      className: "mesh-toast",
+      placement,
+      // 相同文案多处引用时刷新同一条，而不是堆叠副本
+      id: `mesh-feedback-${placement || "default"}-${error ? "error" : "info"}-${text}`,
+      onClose: () => onCloseRef.current?.(),
+    };
+    if (error) toast.error(options); else toast.info(options);
+  }, [error, inline, message, placement, text]);
+  if (inline) {
+    if (!text || dismissed === text) return null;
+    const close = () => { setDismissed(text); onClose?.(); };
+    if (error) return <div className="mesh-feedback" style={style}><Alert type="error" title={error} showIcon closable onClose={close} /></div>;
+    return <div className="mesh-feedback" style={style}><Alert type="info" title={messageText} showIcon closable onClose={close} /></div>;
+  }
+  return null;
 }
 
 export function Pager({ page, count, size, onPage }: { page: number; count: number; size: number; onPage: (page: number) => void }) {

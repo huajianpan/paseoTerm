@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 
 const BASE = "https://paseo-mesh.example.workers.dev";
 const TOK = fs.readFileSync("/home/hatch/workspace/paseo-mesh/.mesh-token", "utf8").trim();
-const A = "srv_o8CtnstfictY", B = "srv_iKia7rXG1fnD", MUSE = "srv_yQkgP0HbFzXl";
+const A = "srv_demo_a", B = "srv_demo_b", MUSE = "srv_demo_hub";
 const H = { "x-mesh-token": TOK, "content-type": "application/json" };
 const only = process.argv[2] || "all";
 const want = (s) => only === "all" || only === s;

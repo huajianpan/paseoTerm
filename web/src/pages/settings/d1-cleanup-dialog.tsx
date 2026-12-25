@@ -84,7 +84,7 @@ export function D1CleanupDialog({ onClose, onChanged }: { onClose: () => void; o
           </Flexbox>
           {result && <Text fontSize={13} role="status">{summary(result)}</Text>}
           {overview.loading && <Text type="secondary" fontSize={13}>{t("正在读取记录…")}</Text>}
-          <Feedback error={action.error || overview.error || undefined} />
+          <Feedback inline error={action.error || overview.error || undefined} />
           {!!(history ?? overview.data?.history)?.length && (
             <details>
               <summary>{t("最近清理记录")}</summary>

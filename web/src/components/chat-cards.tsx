@@ -18,6 +18,7 @@ import { api, errorMessage } from "@/lib/api";
 import { messagePayload, platformBackup, trailingMessagePayload, type Approval, type ChatAvatars, type Message, type MessageEdit, type MessageReference, type Task } from "@/lib/chat";
 import { senderHue } from "@/lib/chat-format";
 import { normalizeChatOptions } from "../../../worker/chat-options.js";
+import { termMark } from "@/lib/term-mark";
 
 // 审批内容按工具类型区分展示：命令类用等宽代码块，其余用正文；工具名做成带图标的药丸。
 const TOOL_KINDS: { match: RegExp; icon: LucideIcon; label: string }[] = [
@@ -233,8 +234,8 @@ export function ChatCard({ message, approval, task, onChange, onBackup, enqueueR
     const action = platformBackup(message);
     const reply = !own && !notice && !task && ["chat", "result"].includes(message.kind)
       ? trailingMessagePayload<{ mesh_files?: MessageFile[]; mesh_options?: unknown }>(message.text, '{"mesh_files":', '{"mesh_options":') : null;
-    const inline = own ? trailingMessagePayload<{ mesh_attach: { files: MessageFile[]; terminals?: { sessionId: string; device?: string; cwd?: string; status?: string }[] } }>(message.text, '{"mesh_attach":{"v":2,"files":') : null;
-    const legacy = inline || reply ? null : messagePayload<{ files: MessageFile[]; terminals?: { sessionId: string; device?: string; cwd?: string; status?: string }[] }>(message.text, "mesh_attach");
+    const inline = own ? trailingMessagePayload<{ mesh_attach: { files: MessageFile[]; terminals?: { sessionId: string; device?: string; cwd?: string; status?: string; mark?: number }[] } }>(message.text, '{"mesh_attach":{"v":2,"files":') : null;
+    const legacy = inline || reply ? null : messagePayload<{ files: MessageFile[]; terminals?: { sessionId: string; device?: string; cwd?: string; status?: string; mark?: number }[] }>(message.text, "mesh_attach");
     const attachments = inline?.payload?.mesh_attach?.files ?? legacy?.payload?.files;
     const terminalItems = inline?.payload?.mesh_attach?.terminals ?? legacy?.payload?.terminals;
     const approvalPayload = message.kind === "approval" ? messagePayload<{ runId: string; approvalId: string }>(message.text, "mesh_approval") : null;
@@ -346,7 +347,8 @@ export function ChatCard({ message, approval, task, onChange, onBackup, enqueueR
     <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "wrap", paddingTop: files.length ? 6 : undefined }} aria-label={t("已附加终端")}>
       {terminals.map((terminal) => (
         <Tag key={terminal.sessionId} size="small" title={`${terminal.device || terminal.sessionId} · ${terminal.cwd || t("工作目录未知")} · ${terminal.sessionId}`}>
-          <Terminal size={12} style={{ verticalAlign: "-2px", marginInlineEnd: 4 }} />{terminal.device || t("终端")}{terminal.cwd ? ` · ${terminal.cwd}` : ""}
+          {terminal.mark ? <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: termMark(terminal.mark).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 4, verticalAlign: "-3px" }}>{terminal.mark}</span>
+            : <Terminal size={12} style={{ verticalAlign: "-2px", marginInlineEnd: 4 }} />}{terminal.device || t("终端")}{terminal.cwd ? ` · ${terminal.cwd}` : ""}
         </Tag>
       ))}
     </Flexbox>

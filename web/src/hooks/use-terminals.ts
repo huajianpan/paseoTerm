@@ -3,8 +3,9 @@ import type { Mesh } from "@/hooks/use-mesh";
 import type { Peer } from "@/hooks/use-peers";
 import i18n from "@/lib/i18n";
 import { api } from "@/lib/api";
+import { compareTermMark } from "@/lib/term-mark";
 
-export type TermMeta = { sessionId: string; peerId: string; cwd?: string; createdAt?: number; attached?: boolean; cloud?: string; status?: string };
+export type TermMeta = { sessionId: string; peerId: string; cwd?: string; createdAt?: number; attached?: boolean; cloud?: string; status?: string; mark?: number };
 type TermLine = { seq?: number; data: string };
 type TermOutput = { lastSeq: number; lines: TermLine[] };
 type OutputListener = (data: string, reset?: boolean) => void;
@@ -13,6 +14,7 @@ export type TermSession = {
   peerId: string;
   cwd: string;
   createdAt: number;
+  mark: number;
   restored: boolean;
   opened: boolean;
   ended: boolean;
@@ -39,9 +41,9 @@ function closedSave(ids: Record<string, string>) {
   try { localStorage.setItem(CLOSED_KEY, JSON.stringify(ids)); } catch {}
 }
 
-function fresh(sid: string, peerId: string, cwd = "", restored = false, createdAt = 0, parked = false): TermSession {
+function fresh(sid: string, peerId: string, cwd = "", restored = false, createdAt = 0, parked = false, mark = 0): TermSession {
   return {
-    sid, peerId, cwd, createdAt, restored, opened: false, ended: false, parked, attachPending: false,
+    sid, peerId, cwd, createdAt, mark, restored, opened: false, ended: false, parked, attachPending: false,
     reconnects: 0, cols: 0, rows: 0, error: "",
   };
 }
@@ -56,6 +58,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
   const output = useRef(new Map<string, TermOutput>());
   const outputListeners = useRef(new Map<string, OutputListener>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const pendingInput = useRef(new Map<string, string>());
   const watchdogs = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const closed = useRef<Record<string, string>>(closedLoad());
   const peersRef = useRef(peers);
@@ -65,9 +68,10 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     mirror.current.set(session.sid, session);
     setSessions((current) => {
       const index = current.findIndex((item) => item.sid === session.sid);
-      if (index >= 0) return current.map((item) => (item.sid === session.sid ? session : item));
-      const next = [...current, session];
-      next.sort((a, b) => a.createdAt - b.createdAt || a.sid.localeCompare(b.sid));
+      const next = index >= 0 ? current.map((item) => (item.sid === session.sid ? session : item)) : [...current, session];
+      // Canonical order = server mark ascending, same as the chat
+      // picker, so tab order and picker order always match.
+      next.sort(compareTermMark);
       return next;
     });
   }
@@ -160,6 +164,19 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     }
   }, [send]);
 
+  // 已结束会话保留页签（用户 2026-12-25 还原）：不自动移除、不切走正在看的
+  // 页签，状态只在颜色点 title 显示；用户手动关闭或刷新重开才消失。
+  // 群聊终端选择同样显示已结束且可选，操作时自动重启同一身份。
+  function markEnded(sid: string, note?: string) {
+    clearWatchdog(sid);
+    const timer = timers.current.get(sid);
+    if (timer) { clearTimeout(timer); timers.current.delete(sid); }
+    const session = mirror.current.get(sid);
+    if (!session || session.ended) return;
+    patch(sid, { ended: true, parked: false, attachPending: false });
+    if (note) appendOutput(sid, `\r\n[${note}]\r\n`);
+  }
+
   useEffect(() => {
     if (status !== "connected") return;
     for (const [sid, peerId] of Object.entries(closed.current)) send({ type: "term_close", sessionId: sid, peerId });
@@ -190,18 +207,20 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
         if (reconciled) closedSave(closed.current);
         for (const meta of list) {
           if (!meta?.sessionId || Object.hasOwn(closed.current, meta.sessionId)) continue;
+          if (meta.status === "ended") { markEnded(meta.sessionId); continue; }
           const existing = mirror.current.get(meta.sessionId);
           if (existing) {
             if (!existing.opened && !existing.ended) {
               patch(meta.sessionId, {
                 parked: meta.status === "parked",
+                ...(meta.mark ? { mark: meta.mark } : {}),
                 ...(existing.cwd ? {} : { cwd: meta.cwd || "" }),
                 ...(existing.createdAt ? {} : { createdAt: meta.createdAt || 0 }),
               });
             }
             continue;
           }
-          const session = fresh(meta.sessionId, meta.peerId || peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked");
+          const session = fresh(meta.sessionId, meta.peerId || peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked", meta.mark || 0);
           commit(session);
           if (!activeRef.current) activate(session.sid);
         }
@@ -236,32 +255,28 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
         clearWatchdog(sid);
         const timer = timers.current.get(sid);
         if (timer) { clearTimeout(timer); timers.current.delete(sid); }
-        patch(sid, { opened: true, parked: false, attachPending: false, reconnects: 0, error: "" });
+        patch(sid, { opened: true, ended: false, parked: false, attachPending: false, reconnects: 0, error: "", ...(typeof frame.mark === "number" && frame.mark > 0 ? { mark: frame.mark } : {}) });
+        const queued = pendingInput.current.get(sid);
+        if (queued) { pendingInput.current.delete(sid); send({ type: "term_input", sessionId: sid, data: queued }); }
         if (session.cols && session.rows) send({ type: "term_input", sessionId: sid, data: "", resize: { cols: session.cols, rows: session.rows } });
         setErrors((current) => { if (!(sid in current)) return current; const next = { ...current }; delete next[sid]; return next; });
         return;
       }
       if (frame.type === "term_closed") {
-        clearWatchdog(sid);
-        const timer = timers.current.get(sid);
-        if (timer) { clearTimeout(timer); timers.current.delete(sid); }
-        patch(sid, { ended: true, parked: false, attachPending: false });
-        appendOutput(sid, `\r\n[${i18n.t("会话已结束")}]\r\n`);
+        markEnded(sid, i18n.t("会话已结束"));
         return;
       }
       if (frame.type === "term_error") {
         clearWatchdog(sid);
         const message = String(frame.error || i18n.t("终端错误"));
         if (message === "unknown session") {
-          patch(sid, { ended: true, attachPending: false, error: message });
-          appendOutput(sid, `\r\n[${session.restored ? i18n.t("原会话已失效") : i18n.t("会话已结束")}]\r\n`);
+          markEnded(sid, i18n.t("会话已结束"));
           return;
         }
         const peer = peersRef.current.find((item) => item.serverId === session.peerId);
         const stale = !peer || (!peer.online && !!peer.lastSeen && Date.now() - peer.lastSeen > (peer.onlineWindowMs || 90000));
         if (stale) {
-          patch(sid, { ended: true, attachPending: false, error: message });
-          appendOutput(sid, `\r\n[${i18n.t("终端错误")}] ${message}\r\n`);
+          markEnded(sid, `${i18n.t("终端错误")}: ${message}`);
           return;
         }
         setErrors((current) => ({ ...current, [sid]: message }));
@@ -326,9 +341,18 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
 
   const input = useCallback((sid: string, data: string) => {
     if (!data) return;
+    const session = mirror.current.get(sid);
+    if (session?.ended) {
+      // Typing into an ended tab restarts it in place (same sid/mark);
+      // the keystrokes queue until the new shell reports opened.
+      pendingInput.current.set(sid, (pendingInput.current.get(sid) || "") + data);
+      refreshRef.current(sid);
+      return;
+    }
     send({ type: "term_input", sessionId: sid, data });
   }, [send]);
 
+  const refreshRef = useRef<(sid: string) => void>(() => {});
   const refresh = useCallback((sid: string) => {
     const session = mirror.current.get(sid);
     if (!session) return;
@@ -337,19 +361,16 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
       if (!sendAttach(session)) schedule(sid);
       return;
     }
-    // 会话已结束时刷新 = 在原页签位置重新打开终端（用户 2026-12-06）：
-    // 同 peer、同起始目录，新会话替换旧会话在列表中的位置。
-    const reopened = { ...fresh(`ts-${crypto.randomUUID()}`, session.peerId, session.cwd), cols: session.cols, rows: session.rows };
-    mirror.current.delete(sid);
-    output.current.delete(sid);
-    mirror.current.set(reopened.sid, reopened);
-    setSessions((current) => current.map((item) => (item.sid === sid ? reopened : item)));
-    if (activeRef.current === sid) activate(reopened.sid);
-    if (!sendOpen(reopened)) schedule(reopened.sid);
+    // 会话已结束时刷新/输入 = 原地重启（用户 2026-12-25）：同一
+    // sessionId、同一编号 mark、同一页签位置，只换新 shell。
+    patch(sid, { ended: false, opened: false, parked: false, restored: false, reconnects: 0, error: "" });
+    replaceOutput(sid);
+    const reopened = mirror.current.get(sid);
+    if (reopened && !sendOpen(reopened)) schedule(sid);
   }, [activate, send]);
+  refreshRef.current = refresh;
 
-  // Server is the source of truth for which terminals exist (same list as
-  // the chat "add connected terminals" picker, minus ended): entering the
+  // Server is the source of truth for which terminals exist: entering the
   // terminal page backfills tabs for live + parked sessions this browser
   // never opened. Local state only remembers the selected tab and tabs the
   // user explicitly closed here (closed.current), which stay closed.
@@ -362,22 +383,25 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     for (const meta of list) {
       if (!meta?.sessionId || !meta.peerId) continue;
       const existing = mirror.current.get(meta.sessionId);
+      if (Object.hasOwn(closed.current, meta.sessionId)) continue;
       if (meta.status === "ended") {
-        if (existing && !existing.opened && !existing.ended) patch(meta.sessionId, { ended: true, parked: false, attachPending: false });
+        if (existing) markEnded(meta.sessionId);
+        else commit({ ...fresh(meta.sessionId, meta.peerId, meta.cwd || "", true, meta.createdAt || 0, false, meta.mark || 0), ended: true });
         continue;
       }
-      if (Object.hasOwn(closed.current, meta.sessionId)) continue;
       if (existing) {
+        if (meta.mark && existing.mark !== meta.mark) patch(meta.sessionId, { mark: meta.mark });
         if (!existing.opened && !existing.ended) {
           patch(meta.sessionId, {
             parked: meta.status === "parked",
+            ...(meta.mark ? { mark: meta.mark } : {}),
             ...(existing.cwd ? {} : { cwd: meta.cwd || "" }),
             ...(existing.createdAt ? {} : { createdAt: meta.createdAt || 0 }),
           });
         }
         continue;
       }
-      commit(fresh(meta.sessionId, meta.peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked"));
+      commit(fresh(meta.sessionId, meta.peerId, meta.cwd || "", true, meta.createdAt || 0, meta.status === "parked", meta.mark || 0));
     }
     if (!activeRef.current && mirror.current.size) {
       const tabs = [...mirror.current.values()].filter((item) => !item.ended)

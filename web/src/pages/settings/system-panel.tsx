@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Block, Button, Flexbox, Input, Tabs, Text } from "@lobehub/ui";
+import { Block, Button, Flexbox, Input, Switch, Tabs, Text } from "@lobehub/ui";
 import { Field } from "@/components/form-tools";
 import { Feedback } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
 import { api } from "@/lib/api";
+import { requestTransferNotify, setTransferNotifyEnabled, transferNotifyEnabled, transferNotifyPermission } from "@/lib/transfer-notify";
 import { AvatarPanel } from "@/pages/settings/avatar-panel";
 import { BackupPanel } from "@/components/backup-panel";
 import { D1KeepPanel } from "@/pages/settings/d1-keep-panel";
@@ -53,7 +54,8 @@ function ConversationCleanup() {
           {resource.data?.settings.convLastSweep && (
             <Text type="secondary" fontSize={12}>{t("上次巡检：{{date}}（UTC）", { date: resource.data.settings.convLastSweep })}</Text>
           )}
-          <Feedback error={action.error || resource.error || undefined} message={action.message} />
+          <Feedback inline error={resource.error || undefined} />
+          <Feedback error={action.error || undefined} message={action.message} />
           <div>
             <Button htmlType="submit" variant="primary" loading={action.busy} disabled={action.busy || resource.loading}>
               {action.busy ? t("保存中…") : t("保存清理设置")}
@@ -61,6 +63,29 @@ function ConversationCleanup() {
           </div>
         </Flexbox>
       </form>
+    </Block>
+  );
+}
+
+
+function TransferNotifySetting() {
+  const { t } = useTranslation();
+  const [on, setOn] = useState(() => transferNotifyEnabled());
+  const [permission, setPermission] = useState(() => transferNotifyPermission());
+  return (
+    <Block variant="outlined" padding={16}>
+      <Flexbox gap={8}>
+        <Flexbox horizontal align="center" justify="space-between" gap={8}>
+          <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("传输桌面通知")}</Text>
+          <Switch checked={on} aria-label={t("传输桌面通知")} onChange={(value) => { setOn(value); setTransferNotifyEnabled(value); if (value) void requestTransferNotify().then(setPermission); }} />
+        </Flexbox>
+        <Text type="secondary" fontSize={13}>{t("文件传输完成或失败时发送桌面通知（本机浏览器偏好）。")}</Text>
+        {on && permission === "default" && (
+          <div><Button htmlType="button" size="small" variant="outline" onClick={() => void requestTransferNotify().then(setPermission)}>{t("授权通知")}</Button></div>
+        )}
+        {on && permission === "denied" && <Text type="secondary" fontSize={12}>{t("浏览器已拒绝通知，请在站点设置中允许")}</Text>}
+        {permission === "unsupported" && <Text type="secondary" fontSize={12}>{t("当前浏览器不支持桌面通知")}</Text>}
+      </Flexbox>
     </Block>
   );
 }
@@ -73,7 +98,7 @@ export function SystemPanel({ active, onChange }: { active: boolean; onChange: (
       defaultActiveKey="appearance"
       items={[
         { key: "appearance", label: t("外观与会话"), children: (
-          <Flexbox gap={16}><AvatarPanel /><ConversationCleanup /></Flexbox>
+          <Flexbox gap={16}><AvatarPanel /><ConversationCleanup /><TransferNotifySetting /></Flexbox>
         ) },
         { key: "terminal", label: t("终端"), children: <TerminalHintSetsPanel /> },
         { key: "data", label: t("数据与存储"), children: (

@@ -84,7 +84,8 @@ export function ConversationDrawer({ open, onClose, conversations, currentId, lo
             <Switch checked={showArchived} onChange={onShowArchivedChange} />
             <Text fontSize={13}>{t("显示已归档")}</Text>
           </Flexbox>
-          <Feedback error={actionError || error} />
+          <Feedback inline error={error} />
+          <Feedback error={actionError} />
           <Flexbox gap={6} style={{ flex: 1, minHeight: 0, overflowY: "auto", paddingInlineEnd: 2 }}>
             {loading && !conversations.length && <Text type="secondary" fontSize={13}>{t("正在读取会话…")}</Text>}
             {!loading && !archivedLoading && !visible.length && <Text type="secondary" fontSize={13}>{t("暂无会话")}</Text>}

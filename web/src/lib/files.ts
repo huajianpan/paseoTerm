@@ -3,6 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import type { Mesh, MeshFrame } from "@/hooks/use-mesh";
 import type { Peer } from "@/hooks/use-peers";
 import { decodeBytes } from "@/lib/file-transfer";
+import { isChannelOfflineError } from "@/lib/api";
 import i18n from "@/lib/i18n";
 
 export type FileEntry = { name: string; kind: string; size?: number; modifiedAt?: number; mime?: string };
@@ -10,7 +11,14 @@ export type FileRef = FileEntry & { peerId: string; path: string };
 export type FileRead = { size: number; mime?: string; kind: string; modifiedAt?: number; revision?: string; contentB64: string; truncated?: boolean };
 export type Directory = { path: string; entries: FileEntry[] };
 export type FileLimits = { stream: number; upload: number; preview: number; edit: number; hex: number };
-type Channel = Pick<Mesh, "send" | "subscribe">;
+type Channel = Pick<Mesh, "send" | "subscribe"> & { waitReady?: Mesh["waitReady"] };
+
+// 发起帧：WS 未连接时先触发重连并等待连上再发，不直接失败
+export async function sendWhenReady(mesh: Channel, frame: MeshFrame) {
+  if (mesh.send(frame)) return true;
+  if (!mesh.waitReady || !(await mesh.waitReady())) return false;
+  return mesh.send(frame);
+}
 type FileOptions = { signal?: AbortSignal; progress?: (text: string) => void; timeout?: number; cancellable?: boolean };
 
 export function fileLimits(config?: Record<string, number>): FileLimits {
@@ -75,10 +83,25 @@ export function directoriesFirst(entries: FileEntry[]) {
     || first.name.localeCompare(second.name, undefined, { numeric: true, sensitivity: "base" }));
 }
 
-export function fsRequest<Data>(mesh: Channel, peerId: string, op: string, args: Record<string, unknown> = {}, options: FileOptions = {}) {
+export async function fsRequest<Data>(mesh: Channel, peerId: string, op: string, args: Record<string, unknown> = {}, options: FileOptions = {}): Promise<Data> {
+  try {
+    return await fsRequestOnce<Data>(mesh, peerId, op, args, options);
+  } catch (failure) {
+    // 通道离线自动重试一次（服务端会换 P/K/S 中通的通道；只读操作安全重发，
+    // 写操作不盲目重发防重复执行，用户 2026-12-25）。
+    const readOnly = op === "home" || op === "list" || op === "read" || op === "suggest";
+    if (!readOnly || options.signal?.aborted || !isChannelOfflineError(failure)) throw failure;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (options.signal?.aborted) throw failure;
+    return fsRequestOnce<Data>(mesh, peerId, op, args, options);
+  }
+}
+
+function fsRequestOnce<Data>(mesh: Channel, peerId: string, op: string, args: Record<string, unknown> = {}, options: FileOptions = {}) {
   const reqId = `fs-${crypto.randomUUID()}`;
   return new Promise<Data>((resolve, reject) => {
     let idle: ReturnType<typeof setTimeout>;
+    let settled = false;
     function cleanup() {
       clearTimeout(timeout);
       clearTimeout(idle);
@@ -86,6 +109,8 @@ export function fsRequest<Data>(mesh: Channel, peerId: string, op: string, args:
       options.signal?.removeEventListener("abort", abort);
     }
     function failure(message: string, frame?: MeshFrame) {
+      if (settled) return;
+      settled = true;
       cleanup();
       if (options.cancellable && !frame) mesh.send({ type: "fs_req", reqId: `abort-${crypto.randomUUID()}`, op: "abort", targetReqId: reqId });
       reject(Object.assign(new Error(message), frame ? { code: frame.code, size: frame.size, maxBytes: frame.maxBytes } : {}));
@@ -101,7 +126,7 @@ export function fsRequest<Data>(mesh: Channel, peerId: string, op: string, args:
         options.progress?.(String(frame.text ?? ""));
         pulse();
       } else if (frame.type === "fs_res") {
-        if (frame.ok) { cleanup(); resolve(frame as Data); }
+        if (frame.ok) { settled = true; cleanup(); resolve(frame as Data); }
         else failure(String(frame.error || i18n.t("文件操作失败")), frame);
       }
     });
@@ -109,7 +134,7 @@ export function fsRequest<Data>(mesh: Channel, peerId: string, op: string, args:
     if (options.cancellable) pulse();
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    else if (!mesh.send({ type: "fs_req", reqId, peerId, op, ...args })) failure(i18n.t("WebSocket 未连接"));
+    else void sendWhenReady(mesh, { type: "fs_req", reqId, peerId, op, ...args }).then((sent) => { if (!sent) failure(i18n.t("WebSocket 未连接（重连超时）")); });
   });
 }
 
@@ -225,7 +250,7 @@ export function readStream(mesh: Channel, file: FileRef, limit: number, options:
     const timer = setTimeout(() => fail(i18n.t("流式读取超时")), 4200000);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    else if (!mesh.send({ type: "file_begin", transferId, mode: "download", sourcePeerId: file.peerId, path: file.path })) fail(i18n.t("WebSocket 未连接"));
+    else void sendWhenReady(mesh, { type: "file_begin", transferId, mode: "download", sourcePeerId: file.peerId, path: file.path }).then((sent) => { if (!sent) fail(i18n.t("WebSocket 未连接（重连超时）")); });
   });
 }
 
@@ -237,13 +262,14 @@ export function legacyCopy(mesh: Channel, source: FileRef, relative: string, pee
       unsubscribe();
       options.signal?.removeEventListener("abort", abort);
     }
-    function fail(message: string) { cleanup(); reject(new Error(message)); }
+    let settled = false;
+    function fail(message: string) { if (settled) return; settled = true; cleanup(); reject(new Error(message)); }
     function abort() { mesh.send({ type: "file_abort", transferId }); fail(i18n.t("复制已取消")); }
     const unsubscribe = mesh.subscribe((frame) => {
       if (frame.transferId !== transferId) return;
       if (frame.type === "file_error") fail(String(frame.error || i18n.t("复制失败")));
       if (frame.type === "file_target_status" && frame.peerId === peerId) {
-        if (frame.status === "done") { cleanup(); resolve(String(frame.path ?? "")); }
+        if (frame.status === "done") { settled = true; cleanup(); resolve(String(frame.path ?? "")); }
         else if (frame.status === "error" || frame.status === "skipped") fail(String(frame.error || i18n.t("复制未完成")));
       }
       if (frame.type === "file_ack" && frame.peerId === peerId) options.progress?.(String(frame.bytes || 0));
@@ -251,7 +277,7 @@ export function legacyCopy(mesh: Channel, source: FileRef, relative: string, pee
     const timer = setTimeout(() => { mesh.send({ type: "file_abort", transferId }); fail(i18n.t("复制超时")); }, 4200000);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    else if (!mesh.send({ type: "file_begin", transferId, mode: "peer", sourcePeerId: source.peerId, path: relative, targets: [peerId] })) fail(i18n.t("WebSocket 未连接"));
+    else void sendWhenReady(mesh, { type: "file_begin", transferId, mode: "peer", sourcePeerId: source.peerId, path: relative, targets: [peerId] }).then((sent) => { if (!sent) fail(i18n.t("WebSocket 未连接（重连超时）")); });
   });
 }
 

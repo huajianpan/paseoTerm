@@ -12,7 +12,10 @@ import { useResource } from "@/hooks/use-resource";
 import { api, errorMessage } from "@/lib/api";
 import { saveBlob, uploadFile } from "@/lib/file-transfer";
 import { ConfirmAction } from "@/components/form-tools";
-import { fsRequest, readStream, fileLimits, baseName, directoryKey, joinPath, parentPath, separator, type FileLimits, type FileRef } from "@/lib/files";
+import { fsRequest, readStream, fileLimits, baseName, directoryKey, joinPath, parentPath, separator, type Directory, type FileLimits, type FileRead, type FileRef } from "@/lib/files";
+import { decodeBytes } from "@/lib/file-transfer";
+import { loadTerminalShortcuts, parseTerminalShortcuts } from "@/lib/terminal-shortcuts";
+import { directUrl, serviceUrl } from "@/pages/services-page";
 import { focusTerminalSession, readTerminalOutput, waitForTerminalOutput } from "@/lib/termbot";
 import { loadTermBotState, termBotStorageKey, type TermBotCard, type TermBotHistoryRecord, type TermBotMessage } from "@/lib/termbot-history";
 import { FileTree } from "@/pages/files/file-tree";
@@ -86,6 +89,11 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
           {message.tool_calls.map((call) => {
             const card = cards.find((item) => item.id === call.id) || { id: call.id, name: call.function.name, command: "", status: "waiting" as const };
             const isRead = card.name === "read_terminal";
+            const toolLabel = {
+              read_terminal: "读取终端", type_into_terminal: "输入命令", list_files: "列目录", read_file: "读取文件",
+              write_file: "写入文件", list_services: "查服务", service_link: "服务链接", list_shortcuts: "快捷项",
+              run_shortcut: "调用快捷项", list_cron_jobs: "定时任务", create_cron_job: "创建定时任务",
+            }[card.name] || "输入命令";
             if (card.name === "present_options") {
               let parsed: { question?: string; options?: { label: string; description?: string }[] } = {};
               try { parsed = JSON.parse(card.detail || "{}"); } catch {}
@@ -110,7 +118,7 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
                   <Flexbox horizontal align="center" justify="space-between" gap={8}>
                     <Flexbox horizontal align="center" gap={6}>
                       {isRead ? <FolderTree size={14} /> : <Bot size={14} />}
-                      <Text strong fontSize={12}>{isRead ? t("读取终端") : t("输入命令")}</Text>
+                      <Text strong fontSize={12}>{t(toolLabel)}</Text>
                     </Flexbox>
                     <Text type="secondary" fontSize={11}>{card.status === "waiting" ? t("等待确认") : card.status === "sending" ? t("正在输入…") : card.status === "done" ? t("已完成") : card.status === "skipped" ? t("已跳过") : t("未执行")}</Text>
                   </Flexbox>
@@ -119,7 +127,7 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
                   {!readOnly && card.status === "waiting" && onSettle && (
                     <Flexbox horizontal gap={6}>
                       <Button htmlType="button" size="small" variant="outline" onClick={() => onSettle(card, false)}>{t("跳过")}</Button>
-                      <Button htmlType="button" size="small" variant="primary" disabled={sessionEnded || cards.some((item) => item.status === "sending")} onClick={() => onSettle(card, true)}>{t("输入到当前终端")}</Button>
+                      <Button htmlType="button" size="small" variant="primary" disabled={cards.some((item) => item.status === "sending")} onClick={() => onSettle(card, true)}>{card.name === "type_into_terminal" || card.name === "run_shortcut" ? t("输入到当前终端") : t("确认执行")}</Button>
                     </Flexbox>
                   )}
                 </Flexbox>
@@ -308,7 +316,7 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
 
   return (
     <TerminalDrawerFrame side="left" title={t("目录文件")} subtitle={subtitle} sessionId={session.sid} onClose={onClose} inline={inline}>
-      <Feedback error={error} />
+      <Feedback inline error={error} />
       {currentPeer && root ? (
         <div className="mesh-terminal-file-tree">
           <FileTree hideRoot
@@ -571,6 +579,153 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     if (pendingCalls.current.size === 0) void runConversation(messagesRef.current);
   }
 
+  // ---- termBot device tools (current device only) ----
+  // Executed in the browser over the same channels/APIs the files,
+  // services, snippets and cron pages use; the Worker only validates
+  // the tool call. Mutating tools go through the waiting-card approval
+  // flow per mode (ask: all, auto: write/cron/execute, bypass: none).
+  function toolSummary(call: ToolCall): string {
+    try {
+      const args = JSON.parse(call.arguments || "{}");
+      if (call.name === "write_file") return `${args.path || ""}\n${String(args.content || "").slice(0, 500)}`;
+      if (call.name === "create_cron_job") return `${args.name || ""} · ${args.schedule?.expression || args.schedule?.local || ""} · ${args.command || args.prompt || ""}`;
+      if (call.name === "service_link") return `:${args.port} ${args.entry}${args.path || "/"}`;
+      if (call.name === "run_shortcut") return `${args.name || args.id || ""} · ${args.action || ""}`;
+      return String(args.path || "");
+    } catch { return ""; }
+  }
+  function toolNeedsApproval(call: ToolCall): boolean {
+    if (mode === "bypass" || mode === "plan") return false;
+    const mutating = ["write_file", "service_link", "run_shortcut", "create_cron_job"];
+    if (!mutating.includes(call.name)) return false;
+    if (mode === "ask") return true;
+    // auto: link generation and insert-only are low risk
+    if (call.name === "service_link") return false;
+    if (call.name === "run_shortcut") {
+      try { return JSON.parse(call.arguments || "{}").action === "execute"; } catch { return true; }
+    }
+    return true;
+  }
+  async function executeDeviceTool(call: ToolCall): Promise<string> {
+    const args = JSON.parse(call.arguments || "{}");
+    const peerId = session.peerId;
+    if (call.name === "list_files" || call.name === "read_file" || call.name === "write_file") {
+      if (!mesh) throw new Error(t("文件通道未连接"));
+      if (call.name === "list_files") {
+        const dir = await fsRequest<Directory>(mesh, peerId, "list", { path: args.path });
+        const lines = (dir.entries || []).slice(0, 200).map((e) => `${e.kind === "directory" ? "d" : "-"} ${e.name}${e.size != null ? ` (${e.size} B)` : ""}`);
+        return `${dir.path || args.path} 共 ${dir.entries?.length ?? 0} 项：\n${lines.join("\n") || "（空目录）"}`;
+      }
+      if (call.name === "read_file") {
+        const read = await fsRequest<FileRead>(mesh, peerId, "read", { path: args.path, maxBytes: 65536 });
+        const text = new TextDecoder().decode(decodeBytes(read.contentB64 || ""));
+        return `${args.path}（${read.size} B${read.truncated ? "，已截断" : ""}）：\n${text.slice(0, 30000)}`;
+      }
+      await fsRequest(mesh, peerId, "write", { path: args.path, content: args.content });
+      return `已写入 ${args.path}（${new TextEncoder().encode(args.content).length} B）。`;
+    }
+    if (call.name === "list_services" || call.name === "service_link") {
+      if (!peer) throw new Error(t("当前设备信息不可用"));
+      const base = `/api/peers/${encodeURIComponent(peer.serverId)}/services`;
+      if (call.name === "list_services" && args.probe) {
+        await api(`${base}/probe`, "POST").catch(() => null);
+      }
+      const data = await api<{ services: { name: string; port: number; path: string; isPublic: boolean | number; subdomainLinks?: string[]; previewLinks?: string[] }[]; candidates?: { port: number; process: string; kind?: string; subdomainLinks?: string[]; previewLinks?: string[] }[] }>(base);
+      if (call.name === "list_services") {
+        const svc = (data.services || []).map((item) => `- ${item.name} :${item.port}${item.path}（${item.isPublic ? "公开" : "私密"}）`);
+        const cand = (data.candidates || []).map((c) => `- :${c.port} ${c.process || ""} ${c.kind || ""}`.trim());
+        return `已配置服务：\n${svc.join("\n") || "（无）"}\n探测端口：\n${cand.join("\n") || "（无）"}`;
+      }
+      const port = Number(args.port);
+      const entryPath = typeof args.path === "string" && args.path.startsWith("/") ? args.path : "/";
+      const svc = (data.services || []).find((item) => item.port === port);
+      const cand = (data.candidates || []).find((item) => item.port === port);
+      if (args.entry === "path") return new URL(serviceUrl(peer, { port, path: entryPath }), location.origin).href;
+      if (args.entry === "direct") {
+        const url = directUrl(peer, port, entryPath, cand?.kind);
+        if (!url) throw new Error(t("此设备没有 SSH 直连入口"));
+        return url;
+      }
+      if (args.entry === "subdomain") {
+        const url = svc?.subdomainLinks?.[0] || cand?.subdomainLinks?.[0];
+        if (!url) throw new Error(t("未配置服务子域域名"));
+        return url;
+      }
+      if (args.entry === "hash") {
+        const url = svc?.previewLinks?.[0] || cand?.previewLinks?.[0];
+        if (!url) throw new Error(t("该端口还没有预览 hash 入口，可用 auto 自动分配"));
+        return url;
+      }
+      const allocated = await api<{ url: string; hash: string }>("/api/preview-hash/auto-allocate", "POST", {
+        peerId: peer.serverId, port, name: svc?.name ?? "", serviceId: "",
+      });
+      return allocated.url;
+    }
+    if (call.name === "list_shortcuts" || call.name === "run_shortcut") {
+      const saved = await api<{ shortcuts: unknown }>("/api/terminal-shortcuts").catch(() => null);
+      const shortcuts = (saved && parseTerminalShortcuts(saved.shortcuts)) || loadTerminalShortcuts();
+      const commands = shortcuts.filter((item) => item.kind === "command");
+      const snippetData = await api<{ snippets: { id: string; title: string; preview?: string }[] }>("/api/snippets").catch(() => ({ snippets: [] }));
+      if (call.name === "list_shortcuts") {
+        const lines = [
+          ...commands.map((item) => `- [快捷命令 id=${item.id}] ${item.name || item.command.slice(0, 60)}`),
+          ...(snippetData.snippets || []).map((item) => `- [代码片段 id=${item.id}] ${item.title}`),
+        ];
+        return lines.length ? lines.join("\n") : "（没有保存的快捷命令或代码片段）";
+      }
+      const wanted = String(args.id || args.name || "");
+      const command = commands.find((item) => item.id === wanted || item.name === wanted);
+      let text = command?.command || "";
+      if (!text) {
+        const snippet = (snippetData.snippets || []).find((item) => item.id === wanted || item.title === wanted);
+        if (!snippet) throw new Error(t("找不到该快捷项"));
+        const full = await api<{ snippet: { content: string } }>(`/api/snippets/${encodeURIComponent(snippet.id)}`);
+        text = full.snippet.content;
+      }
+      if (session.ended) throw new Error(t("会话已结束"));
+      onInput(session.sid, args.action === "execute" ? `${text.replace(/\r?\n$/, "")}\r` : text);
+      return args.action === "execute" ? "已输入当前终端并执行。" : "已插入当前终端（未执行）。";
+    }
+    if (call.name === "list_cron_jobs" || call.name === "create_cron_job") {
+      if (call.name === "list_cron_jobs") {
+        const data = await api<{ jobs: { id: string; name: string; kind: string; enabled: boolean; peerIds?: string[]; peerId?: string; schedule?: { type: string; timezone: string; expression?: string; local?: string }; nextAt?: number }[] }>("/api/cron");
+        const mine = (data.jobs || []).filter((job) => (job.peerIds?.length ? job.peerIds : [job.peerId]).includes(peerId));
+        if (!mine.length) return "当前设备没有定时任务。";
+        return mine.map((job) => `- ${job.name}（${job.kind === "agent" ? "主 Agent" : "固定命令"}，${job.enabled ? "启用" : "停用"}，${job.schedule?.expression || job.schedule?.local || ""} ${job.schedule?.timezone || ""}${job.nextAt ? `，下次 ${new Date(job.nextAt).toLocaleString()}` : ""}）`).join("\n");
+      }
+      // Target is forced to the current device — the model cannot
+      // pick another machine from termBot.
+      const created = await api<{ job?: { id: string; name: string }; id?: string }>("/api/cron/jobs", "POST", {
+        name: args.name, kind: args.kind, peerIds: [peerId], peerId,
+        command: args.command || "", prompt: args.prompt || "", cwd: args.cwd || "",
+        mode: "inherit", schedule: args.schedule,
+        timeoutSeconds: args.timeoutSeconds || 600, retryCount: 0, retryDelaySeconds: 60,
+        notification: null,
+      });
+      return `已创建定时任务「${args.name}」→ 当前设备 @${peer?.atName || peerId}${created.job?.id || created.id ? `（id=${created.job?.id || created.id}）` : ""}。执行时若某通道不通会自动改走其他通的通道（P/K/S）。`;
+    }
+    throw new Error(t("不支持的工具"));
+  }
+  async function settleDeviceTool(call: ToolCall, accepted: boolean) {
+    if (!accepted) {
+      commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "skipped", detail: t("已跳过，未执行") });
+      recordToolResult(call, "用户跳过了这项操作，没有执行。");
+    } else {
+      commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "sending", detail: t("正在执行…") });
+      try {
+        const result = await executeDeviceTool(call);
+        commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "done", detail: t("已完成") });
+        recordToolResult(call, result);
+      } catch (failure) {
+        const message = errorMessage(failure);
+        commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "error", detail: message });
+        recordToolResult(call, `操作失败：${message}`);
+      }
+    }
+    pendingCalls.current.delete(call.id);
+    if (pendingCalls.current.size === 0) void runConversation(messagesRef.current);
+  }
+
   async function runConversation(initialMessages: ChatMessage[]) {
     if (busyRef.current || pendingCalls.current.size) return;
     busyRef.current = true;
@@ -653,6 +808,23 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
             }
             continue;
           }
+          if (["list_files", "read_file", "write_file", "list_services", "service_link", "list_shortcuts", "run_shortcut", "list_cron_jobs", "create_cron_job"].includes(call.name)) {
+            if (toolNeedsApproval(call)) {
+              waiting.add(call.id);
+              commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "waiting" });
+            } else {
+              try {
+                const result = await executeDeviceTool(call);
+                commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "done", detail: t("已完成") });
+                results.push(toolResult(call, result));
+              } catch (failure) {
+                const message = errorMessage(failure);
+                commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "error", detail: message });
+                results.push(toolResult(call, `操作失败：${message}`));
+              }
+            }
+            continue;
+          }
           commitCard({ id: call.id, name: call.name, status: "error", detail: t("不支持的工具") });
           results.push(toolResult(call, "此终端助手不支持该工具调用。"));
         }
@@ -706,7 +878,9 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
       const found = message.tool_calls?.find((candidate) => candidate.id === card.id);
       if (found) { call = { id: found.id, name: found.function.name, arguments: found.function.arguments }; break; }
     }
-    if (call) executeInput(call, card.command || "", accepted);
+    if (!call) return;
+    if (call.name === "type_into_terminal") executeInput(call, card.command || "", accepted);
+    else void settleDeviceTool(call, accepted);
   }
 
   const subtitle = (
@@ -722,7 +896,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
         <div ref={scroll} className="mesh-termbot-messages" aria-live="polite">
           <TermBotTranscriptContent messages={messages} cards={cards} busy={busy} sessionEnded={session.ended} onSettle={settleTool} onChooseOption={(label) => submit(label)} onQuote={(text) => setQuote(text)} onDelete={(index) => persistMessages(messagesRef.current.filter((_, i) => i !== index))} />
         </div>
-        <Feedback error={error} />
+        <Feedback placement="top" error={error} />
         {lastFailed && !busy && (
           <div><Button htmlType="button" size="small" variant="outline" onClick={rerunFailed}>{t("重新运行")}</Button></div>
         )}

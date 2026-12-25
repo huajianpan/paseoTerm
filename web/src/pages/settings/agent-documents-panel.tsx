@@ -72,7 +72,8 @@ export function AgentDocumentsPanel() {
       <Text type="secondary" fontSize={14}>
         {t("查看和编辑云端 Agent 的常驻文档；保存后对之后的新运行生效，清空内容后该节不注入。")}
       </Text>
-      <Feedback error={resource.error || result.error} message={result.message} />
+      <Feedback inline error={resource.error} />
+      <Feedback error={result.error} message={result.message} />
       {!documents.length && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("暂无 Agent 文档")}</Text>}
       {documents.map((document) => {
         const view = documentViews[document.key] ?? "source";
@@ -149,7 +150,7 @@ export function AgentDocumentsPanel() {
           <Text type="secondary" fontSize={14}>{t("展示云端 Agent 实际收到的平台操作规程原文，直接从服务端加载。")}</Text>
           <Text type="secondary" fontSize={12}>{t("平台规程不可编辑；可编辑的是上方 AGENTS.md、IDENTITY.md 与 MEMORY.md 记忆条目。")}</Text>
           {platformLoading && <Text type="secondary" fontSize={14}>{t("正在加载平台规程…")}</Text>}
-          <Feedback error={platformError} />
+          <Feedback inline error={platformError} />
           {!platformLoading && !platformError && (
             <details>
               <summary style={{ cursor: "pointer", fontSize: 14, fontWeight: 500 }}>{t("展开/收起平台规程")} · {Array.from(platform).length} {t("字符")}</summary>

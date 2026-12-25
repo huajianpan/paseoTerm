@@ -115,7 +115,7 @@ function Targets({ peers, selected, onChange, optional }: { peers: Peer[]; selec
       {optional && !selected.length && <Text type="secondary" fontSize={12}>{t("不选节点时，任务触发后由云端 Agent 根据提示词自行判断要操作哪台设备。")}</Text>}
       {missing.length > 0 && (
         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
-          <Feedback error={t("{{count}} 个原目标已移除", { count: missing.length })} />
+          <Feedback inline error={t("{{count}} 个原目标已移除", { count: missing.length })} />
           <Button htmlType="button" size="small" variant="outline" onClick={() => onChange(selected.filter((id) => !missing.includes(id)))}>{t("移除无效节点")}</Button>
         </Flexbox>
       )}
@@ -243,7 +243,7 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
               )}
               <Flexbox gap={2}>
                 <Text fontSize={12} strong>{t("接下来的执行时间")}</Text>
-                {preview?.error ? <Feedback error={preview.error} /> : preview?.times.length ? (
+                {preview?.error ? <Feedback inline error={preview.error} /> : preview?.times.length ? (
                   <ol style={{ margin: 0, paddingInlineStart: 18 }}>
                     {preview.times.map((stamp) => <li key={stamp}><Text type="secondary" fontSize={12}>{zonedTime(stamp, schedule.timezone)} · {schedule.timezone}</Text></li>)}
                   </ol>
@@ -315,7 +315,7 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
               )}
             </Flexbox>
           </Block>
-          <Feedback error={result.error} />
+          <Feedback inline error={result.error} />
           <Flexbox horizontal justify="flex-end" gap={8} style={{ flexWrap: "wrap" }}>
             <Button htmlType="button" variant="outline" onClick={onClose} disabled={result.busy || test.busy}>{t("取消")}</Button>
             <Button htmlType="submit" variant="primary" loading={result.busy} disabled={result.busy || test.busy}>{result.busy ? t("保存中…") : t("保存任务")}</Button>

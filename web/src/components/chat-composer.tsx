@@ -23,7 +23,7 @@ import { PeerOnlineDot } from "@/components/peer-online-dot";
 import { uiMessage, type UiMessage } from "@/lib/message";
 
 type Staged = { id: string; file: File; kind: AttachmentKind; preview?: string; progress?: number; retry?: string[]; delivery?: Attachment; note?: string };
-type TerminalSessionOption = { sessionId: string; peerId: string; device: string; cwd: string; status: "live" | "parked" | "ended"; createdAt: number };
+type TerminalSessionOption = { sessionId: string; peerId: string; device: string; cwd: string; status: "live" | "parked" | "ended"; createdAt: number; mark?: number };
 type Query = { start: number; end: number; word: string; slash: boolean };
 export type ChatComposerHandle = { quote: (message: MessageReference) => void };
 
@@ -288,7 +288,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     }
     updateDraft({ terminals: existing ? current.filter((item) => item.sessionId !== session.sessionId) : [
       ...current,
-      { sessionId: session.sessionId, device: session.device, cwd: session.cwd, status: session.status },
+      { sessionId: session.sessionId, device: session.device, cwd: session.cwd, status: session.status, mark: session.mark },
     ] });
     setTerminalListError("");
   }
@@ -566,7 +566,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                   title={`${session.device} · ${session.cwd || t("工作目录未知")} · ${session.sessionId}`}
                   style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                   onClose={() => { if (!sending.current) updateDraft({ terminals: draftRef.current.terminals?.filter((item) => item.sessionId !== session.sessionId) || [] }); }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: termMark(session.sessionId).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 4, verticalAlign: "-3px" }}>{termMark(session.sessionId).n}</span>{session.device} · {session.cwd || t("工作目录未知")}
+                  <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: termMark(session.mark).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 4, verticalAlign: "-3px" }}>{termMark(session.mark).n || "·"}</span>{session.device} · {session.cwd || t("工作目录未知")}
                 </Tag>
               ))}
             </Flexbox>
@@ -623,7 +623,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                     <Text strong fontSize={13}>{t("添加已连接终端")}</Text>
                     <Button htmlType="button" size="small" variant="ghost" loading={terminalLoading} onClick={() => void loadTerminalOptions()}>{t("刷新")}</Button>
                   </Flexbox>
-                  <Feedback error={terminalListError || undefined} />
+                  <Feedback inline error={terminalListError || undefined} />
                   {terminalLoading && !terminalOptions.length ? <Text type="secondary" fontSize={12}>{t("正在读取终端会话…")}</Text>
                     : terminalOptions.length ? <Flexbox gap={4} style={{ overflowY: "auto", minHeight: 0 }}>
                       {terminalOptions.map((session) => {
@@ -631,7 +631,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                         return <Checkbox key={session.sessionId} checked={checked} disabled={busy} onChange={() => toggleTerminalOption(session)}
                           styles={{ wrapper: { minWidth: 0, overflowWrap: "anywhere", padding: "6px 4px" } }}>
                           <Flexbox gap={2} style={{ minWidth: 0 }}>
-                            <Text fontSize={12} ellipsis><span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: termMark(session.sessionId).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 5, verticalAlign: "-3px" }}>{termMark(session.sessionId).n}</span>{session.device} · {session.cwd || t("工作目录未知")}</Text>
+                            <Text fontSize={12} ellipsis><span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: session.status === "ended" ? "#8c8c8c" : termMark(session.mark).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 5, verticalAlign: "-3px" }}>{termMark(session.mark).n || "·"}</span>{session.device} · {session.cwd || t("工作目录未知")}</Text>
                             <Text type="secondary" fontSize={11}>{t(session.status === "live" ? "实时" : session.status === "parked" ? "已停放" : "已结束")} · {session.sessionId}</Text>
                           </Flexbox>
                         </Checkbox>;

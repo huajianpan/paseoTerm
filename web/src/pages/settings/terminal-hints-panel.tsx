@@ -119,7 +119,7 @@ function NodeDialog({ initial, onSave, onClose }: {
             <Text fontSize={13}>{t("隐藏命令")}</Text>
             <Switch checked={hidden} onChange={setHidden} aria-label={t("隐藏命令")} />
           </Flexbox>
-          <Feedback error={error} />
+          <Feedback inline error={error} />
         </Flexbox>
       </form>
     </Modal>
@@ -207,7 +207,7 @@ function FlagDialog({ initial, persistent, onSave, onClose }: {
               style={{ fontFamily: "Menlo, Consolas, monospace" }} spellCheck={false}
               onChange={(event) => setValues(event.target.value)} />
           </Field>
-          <Feedback error={error} />
+          <Feedback inline error={error} />
         </Flexbox>
       </form>
     </Modal>
@@ -611,7 +611,7 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
           )}
         </Flexbox>
       )}
-      <Feedback error={sourceError || error} message={notice || undefined} />
+      <Feedback inline error={sourceError || error} message={notice || undefined} />
     </Flexbox>
   );
 });
@@ -755,7 +755,7 @@ function AiAddDialog({ onClose, onAdd, busy, saveError }: {
               <TextArea id={`${sourceForm}-input`} value={input} autoSize={{ minRows: 8, maxRows: 18 }} maxLength={100000}
                 spellCheck={false} onChange={(event) => setInput(event.target.value)} />
             </Field>
-            <Feedback error={error || saveError} />
+            <Feedback inline error={error || saveError} />
           </Flexbox>
         </form>
       ) : (
@@ -849,7 +849,8 @@ export function TerminalHintSetsPanel() {
           <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("终端提示命令集")}</Text>
           <Text type="secondary" fontSize={13}>{t("启用集合的整行命令继续和历史记录合并；目录就绪后，子命令与参数提示由内置引擎提供。")}</Text>
         </Flexbox>
-        <Feedback error={action.error || resource.error || undefined} message={action.message} />
+        <Feedback inline error={resource.error || undefined} />
+        <Feedback error={action.error || undefined} message={action.message} />
         {resource.error && (
           <div><Button htmlType="button" size="small" variant="outline" loading={resource.refreshing} onClick={resource.reload}>{t("重试")}</Button></div>
         )}

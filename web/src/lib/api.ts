@@ -7,8 +7,24 @@ export class ApiError extends Error {
   }
 }
 
+// 服务端通道类英文错误走 i18n（用户 2026-12-25：文件页英文报错）。
+const CHANNEL_ERROR_KEYS: [RegExp, string][] = [
+  [/Paseo channel is temporarily offline/i, "Paseo 通道暂时离线（重连退避中），已自动重试仍未恢复"],
+  [/Paseo channel connect timed out/i, "Paseo 通道连接超时"],
+  [/(source )?peer offline \(no adapter connected\)/i, "设备离线（无可用通道连接）"],
+  [/no target available \(all offline or refused\)/i, "没有可用目标（全部离线或拒绝）"],
+  [/too many pending fs requests/i, "文件请求过多，请稍候重试"],
+  [/cloud (kettu|ssh) engine unavailable/i, "通道引擎不可用"],
+  [/could not resolve peer home/i, "无法解析设备家目录"],
+];
 export function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  const text = error instanceof Error ? error.message : String(error);
+  for (const [pattern, key] of CHANNEL_ERROR_KEYS) if (pattern.test(text)) return i18n.t(key);
+  return text;
+}
+export function isChannelOfflineError(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error);
+  return /temporarily offline|reconnect backoff|peer offline|connect timed out|engine unavailable|handshake|relay|4403|4404/i.test(text);
 }
 
 export async function request(path: string, init?: RequestInit) {

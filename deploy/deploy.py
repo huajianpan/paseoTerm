@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deploy paseo-mesh to your Cloudflare account.
+(Account choice made by the user 2026-11-19: deploy to the second account.)
 
 Follows the wx-hub playbook: module-format multipart upload, all bindings
 declared in the upload metadata (redeploys must replay them verbatim).
@@ -31,13 +32,8 @@ from pathlib import Path
 
 import requests
 
-try:  # optional local credential helper; plain env vars work without it
-    sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-    from dynamic_credentials import dynamic_credential_entry, ensure_allowed_url
-except Exception:
-    dynamic_credential_entry = None
-    def ensure_allowed_url(url, hosts):
-        assert any(h in url for h in hosts), url
+sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
+from dynamic_credentials import dynamic_credential_entry, ensure_allowed_url
 
 ACCOUNT = os.environ.get("CF_ACCOUNT_ID", "").strip()
 BASE = "https://api.cloudflare.com/client/v4"
@@ -79,7 +75,7 @@ def call(method, path, *, bearer=None, **kwargs):
     ensure_allowed_url(url, ["api.cloudflare.com"])
     token = bearer or os.environ.get("CF_API_TOKEN")
     if not token:
-        token = dynamic_credential_entry("custom.cloudflare", "access_token")["surrogate"] if dynamic_credential_entry else ""
+        token = dynamic_credential_entry("custom.cloudflare", "access_token")["surrogate"]
     headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
     resp = requests.request(method, url, headers=headers, timeout=60, **kwargs)
     try:
@@ -407,7 +403,7 @@ def main():
         "svc-proxy.js": ("svc-proxy.js", svc_proxy_code, "application/javascript+module"),
         "platform-skill.js": ("platform-skill.js", skill_module, "application/javascript+module"),
     }
-    for module in ("cron-rules.js", "cron-jobs.js", "monitor.js", "backup.js", "agent-docs.js", "pwa-icons.js", "chat-payload.js", "agent-usage.js", "file-types.js", "chat-options.js", "conversations.js", "device-scope.js", "dommap.js"):
+    for module in ("kettu-engine.js", "cron-rules.js", "cron-jobs.js", "monitor.js", "backup.js", "agent-docs.js", "pwa-icons.js", "chat-payload.js", "agent-usage.js", "file-types.js", "chat-options.js", "conversations.js", "device-scope.js", "dommap.js"):
         with open(os.path.join(ROOT, "worker", module), "rb") as source:
             files[module] = (module, source.read(), "application/javascript+module")
     status, data = call("PUT", f"/accounts/{ACCOUNT}/workers/scripts/{SCRIPT}", files=files)

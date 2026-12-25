@@ -93,7 +93,8 @@ export function ChatFavoritesDrawer({ open, favorites, onClose, onLocate }: {
     <Drawer open={open} onClose={onClose} title={t("收藏")} placement="right" width="min(100vw, 28rem)"
       styles={{ bodyContent: { overflowY: "auto", overflowX: "hidden", minWidth: 0 } }}>
       <Flexbox gap={8} style={{ minWidth: 0 }}>
-        <Feedback error={favorites.error || favorites.mutationError} />
+        <Feedback inline error={favorites.error} />
+        <Feedback error={favorites.mutationError} />
         {!favorites.loading && !favorites.error && !favorites.items.length && !favorites.next && (
           <Text type="secondary" fontSize={13}>{t("暂无收藏")}</Text>
         )}

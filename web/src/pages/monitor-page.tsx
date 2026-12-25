@@ -321,7 +321,7 @@ export default function MonitorPage({ peers }: { peers: Peer[] }) {
           {data && <Button htmlType="button" variant="primary" onClick={() => setSettingsOpen(true)}>{t("监控设置")}</Button>}
         </Flexbox>
       </PageHeading>
-      <Feedback error={overview.error} />
+      <Feedback inline error={overview.error} />
       {!data && !overview.error && <Text type="secondary" fontSize={14}>{t("正在加载监控数据…")}</Text>}
       {data && (
         <>

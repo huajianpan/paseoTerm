@@ -201,7 +201,7 @@ function EndpointForm({ endpoint, onSave, onCancel }: { endpoint?: Endpoint; onS
           <Field label={t("默认模型")} htmlFor={`${formId}-model`}><ModelInput id={`${formId}-model`} name="defaultModel" defaultValue={endpoint?.defaultModel} models={(endpoint?.models ?? []).map((model) => model.name)} /></Field>
           <Field label={t("模型请求重试次数")} htmlFor={`${formId}-retries`}><Input id={`${formId}-retries`} name="maxRetries" type="number" min={0} max={5} required defaultValue={endpoint?.maxRetries ?? 2} /></Field>
         </div>
-        <Feedback error={result.error} />
+        <Feedback inline error={result.error} />
         <Flexbox horizontal justify="flex-end" gap={8} style={{ flexWrap: "wrap" }}>
           <Button htmlType="button" variant="outline" disabled={result.busy} onClick={onCancel}>{t("取消")}</Button>
           <Button htmlType="submit" variant="primary" loading={result.busy} disabled={result.busy}>{t("保存端点")}</Button>
@@ -227,7 +227,8 @@ export function AgentPanel({ onChange, view }: { onChange: () => void; view: "en
 
   return (
     <Flexbox gap={16}>
-      <Feedback error={settings.error || endpoints.error || result.error} message={result.message} />
+      <Feedback inline error={settings.error || endpoints.error} />
+      <Feedback error={result.error} message={result.message} />
       {(settings.error || endpoints.error) && <div><Button htmlType="button" variant="outline" size="small" loading={settings.refreshing || endpoints.refreshing} onClick={reload}>{t("重试")}</Button></div>}
       {view === "endpoints" && (
       <Block variant="outlined" padding={16}>

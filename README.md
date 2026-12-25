@@ -1,142 +1,169 @@
 # PaseoTerm
 
-[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
-
-**一句指令，多机并行。** PaseoTerm 是部署在 Cloudflare 上的多设备控制台：把你的电脑、服务器、NAS、手机（Termux）通过 Paseo 或 SSH 接入同一个 Web 界面，在群聊里让云端 Agent 统一调度，也能直接用网页终端、文件管理、服务穿透和监控。
-
-界面语言：简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Русский（登录页可切换）。
-
-## 功能
-
-- **群聊扇出**：群聊里只有你和云端。`@设备名`、`@group:分组名`、`@all` 指定目标，一句话云端拆解分发、逐台执行、汇总成表回复。集体指令原话留在云端，不透传设备侧。
-- **云端 Agent**：唯一 Agent 在 Worker/Durable Object 中运行，OpenAI 兼容端点自配模型；四种模式（规划只读 / 询问逐次审批 / 自动阈值内执行 / 全权直打），高危命令硬拦截，审批卡片人工拍板。主/副会话独立上下文，支持删除、回滚、分支、设备范围限制、定时任务。
-- **termBot**：全屏终端侧边的终端助手，只往当前终端打字、只读当前终端输出，不碰其他设备；支持附件、选项卡片、云端历史续聊。
-- **命令提示**：内置 750 个命令、5 万+ 参数目录，整行提示 + 参数级提示两种形式，参数顺序无关、值候选、真实路径补全、本机历史，Alt+数字直选，永不替你按回车。自定义命令集合可在界面树形编辑、JSON 源码编辑，或让 AI 从关键词/链接/文本生成草稿。
-- **双通道降级**：同一设备可同时配置 Paseo 与 SSH。Paseo 优先，不可用时整轮切 SSH（群聊/终端/文件打开时选通道，不在命令中途乱切，超时绝不重跑）。在线点区分：双通纯绿、仅 Paseo 绿 P、仅 SSH 绿 S。
-- **终端**：多路网页终端，移动端自研键盘、快捷键条、命令提示候选条；Paseo 终端由设备 daemon 持久化，刷新/部署不断。
-- **文件**：多设备目录树、预览/编辑、跨机流式复制，上传落点默认 `~/.paseo_term/upload_files`（不存在自动创建）。
-- **服务穿透**：三种打开方式——路径 `/svc/<机器>/<端口>` 零配置直达、服务子域 `<slug>-<端口>.<域名>` 根路径打开、预览 hash `<hash>.<平台主域名>` 无需外部域名根路径打开；端口标记控制名称、入口路径、允许域名和访客可见性。SSH 设备走公网直连转发，三种入口与 Paseo 设备一致，另可直连自身 IP:端口。
-- **监控/运行/定时**：CPU/内存/磁盘趋势与阈值告警；Agent 每步运行记录可审计；循环/一次性定时任务。
-- **设备管理**：雪花 ID、启用/禁用开关、配置可改、测试连接、凭证直接查看（HTTPS 传输 + 登录会话 + no-store）。
+PaseoTerm 把 Paseo 和 SSH 设备接入同一个 Web 控制台。你可以在群聊中让云端 Agent 执行跨设备任务，也可以直接使用网页终端、文件工作台、定时任务和监控。
 
 ## 架构
 
-```text
-浏览器 / PWA
-   │  HTTPS + WebSocket
-   ▼
-Cloudflare Worker ── Durable Object（MeshRoom：云端 Agent、终端会话、在线探测）
-   │                    │
-   │                    ├─ Paseo relay（Noise_NK 加密，relay 只转发密文）→ 设备 Paseo daemon
-   │                    └─ SSH / SFTP ───────────────────────────────────→ SSH 设备
-   ▼
-D1（设备、会话、消息、运行记录、监控样本）
+```mermaid
+graph TD
+  UI[浏览器控制台 / PWA] -->|HTTPS 与 WebSocket| Worker[Cloudflare Worker]
+  Worker --> Room[MeshRoom Durable Object / 云端 Agent]
+  Worker --> D1[(D1 / 设备、会话与平台记录)]
+  Room -->|Paseo relay| Paseo[Paseo daemon]
+  Room -->|SSH 与 SFTP| SSH[SSH 设备]
 ```
 
-没有设备侧 Agent：思考全在云端，设备只执行具体命令。配对材料与 SSH 凭据 AES-GCM 加密存 D1。
+平台只运行一个 Agent，由云端为主会话和各副会话分别维护上下文。Paseo 在线状态以云直连为主，SSH 设备由云端探测，`adapter/` 用于回滚备用。
 
-## 前置条件
+## 开始使用
 
-- Cloudflare 账号（免费版即可；Workers + D1 + Durable Objects）。
-- 本地：Python 3 + `requests`，Node.js 22+（含 npm，用于构建前端）。
-- 设备侧二选一或双配：
-  - **Paseo**：在设备上运行 Paseo daemon。服务端口隧道需要 daemon **≥ 0.17.6**；更旧的 daemon 只有 legacy-e2ee 通道，终端/文件/exec 可用但没有端口隧道。新版 daemon 对 Node 版本有下限要求（部分版本需 Node ≥ 22.16），以 Paseo 官方说明为准，装之前先确认 `node -v`。
-  - **SSH**：设备能被公网或端口映射访问到 SSH 端口即可，密码或私钥认证。
+1. 打开部署输出的控制台地址，用部署时生成的 `MESH_TOKEN` 登录。控制台在根路径打开，使用 24 小时浏览器会话 Cookie（旧 `/v2`、`/classic` 地址自动重定向到根路径）。
+2. 在「添加机器」粘贴 Paseo 配对链接、Kettu 配对链接（设备上运行 `kettu pair -y` 生成，5 分钟内有效；官方中继需先在设备配置里登录同一 Kettu 账号，自建中继/直连免账号），或配置 SSH 主机、端口、用户和认证材料。配对材料与 SSH 凭据作为敏感数据加密存储。
+3. 在「设置 → Agent → 端点与模型」配置 OpenAI 兼容端点并选择模型。
+4. 直接在聊天里描述目标。`@<设备名>` 给 Agent 指定设备，`@group:<分组名>` 指定设备组，`@all` 指定所有设备。设备分组可在设备管理中编辑。
 
-## 快速部署（Cloudflare）
+## 聊天与 Agent
 
-### 1. 创建 API Token
+- 普通聊天交给唯一的云端 Agent。集体指令在云端解析目标、按设备平台分解，再用 `run_on_peers` 扇出具体命令。原话留在云端。需要直接执行命令时，在明确目标后发送 `@<设备名> /exec <命令>`。
+- 群聊输入区的「添加终端」可选当前设备范围内的已连接终端；消息会保存终端、设备、目录和最近输出上下文。云端 Agent 可用 `list_terminals`、`read_terminal` 和 `write_terminal` 管道工具。终端输入与设备命令使用相同审批和破坏性命令硬拦截规则。房间按会话缓存约 256 KiB 输出，读取默认最多 64 Ki 字符 / 2000 行；写入后等待上限 30 秒，均由 Worker 常量限制。
+- 主会话和副会话独立保存上下文、摘要与 token 用量。「设置 → Agent → 连续会话」可设置 token 上限、提前轮换比例和上下文轮次上限。轮次上限默认 `0`，只按 token 轮换并生成交接摘要。设为正整数时，达到任一上限即触发轮换。两个上限均为 `0` 时，上下文持续增长。
+- 群聊消息菜单提供「删除此条」和「回滚到此条」。两项仅对未摘要消息开放。单删只移除云端上下文中对应的这一半，另一半保留。回滚删除该消息及以后的消息，并截断云端上下文。已执行的命令、文件改动和审计记录会保留。云端运行中或删除范围涉及受保护批次时，操作会被拒绝。
+- 群聊可对未摘要消息使用「从此条分支」，把此条及之前的记录和云端上下文复制为独立新会话。若分支点是提问，后续回复留在原会话。原会话及其收藏、任务和审批记录均保留在原处。原会话的云端 Agent 运行结束后才能分支。
+- 会话抽屉按游标分页，每次读取 50 条，置顶会话优先；当前会话即使不在已加载页也会单独保底显示，归档列表可继续加载。消息搜索只在点击搜索图标或按回车时执行，单次搜索覆盖最近 20,000 条消息，结果按时间倒序分页；切换当前/全部范围会重新搜索。收藏抽屉仍为 30 条/页，已加载消息会显示准确的星标状态。
+- 群聊输入框设置可限制当前会话的 Agent 设备范围。默认允许全部设备。启用指定名单后，新接入的设备需要手动加入，清空名单即为纯云端聊天。分支继承范围，`@` 补全与路由取范围内的设备，审批无法扩大范围。收紧时可以同时执行 `/reset`。保留上下文时，Agent 仍可能记得之前读到的信息；全局记忆、旧笔记及此前的搜索结果中也可能含有范围外信息。
+- 受限会话的 `http_fetch` 在初始请求和每次重定向前拒绝平台源站、范围外设备的已知地址、服务子域、`/svc` 路径，以及私有和保留地址。命令还会扫描范围外设备的已知标识；扫描属于纵深防御，不是绝对隔离。Worker 无法在实际连接前可靠验证 DNS 解析，DNS 重绑定仍有风险。范围内设备上的脚本、编码混淆及同网段直连仍可能绕过命令扫描。本功能限制平台工具的访问范围，不提供网络隔离。
+- 副会话默认在最后一条用户消息超过 30 天后整删，主会话与置顶副会话豁免。「设置 → 系统设置」的 `conv_idle_days` 控制闲置天数，填 `0` 关闭。
+- `/clear` 清除当前会话的 Agent 上下文和聊天记录，清空前需危险确认，清空后留一条提示。关联待审批、未消费通知或活动批次的消息受保护。`/reset` 只重置当前会话的 Agent 上下文，保留聊天记录。两条命令都在聊天输入框发送，当前会话有 Agent 任务运行时会被拒绝。
+- `plan` 用于只读规划。`ask` 对命令和写文件逐次审批。`auto` 在配置的风险阈值内自动执行。`bypass` 直接执行允许的操作。严重风险平台操作仍需手打确认，硬拦截适用于所有模式。
+- 聊天工作区的后台刷新只读取待审批项；最近审批历史只在打开「运行与审批 → 待审批」页时加载。Agent 运行和任务仍分别保持 active 与最近 50 条口径。
+- 用户可以在聊天草稿插入保存的代码片段。图片或文档提取内容可随聊天发送，也可将原文件传到指定设备。Agent 的结构化回复支持把 `mesh_options` 渲染为可发送消息的按钮，把 `mesh_files` 渲染为可下载的文件。
+- 在「设置 → Agent」管理记忆、`AGENTS.md`、`IDENTITY.md`、自定义技能和 MCP 服务器。常驻文档与已启用的技能注入云端 Agent 的系统提示。平台规程只读，远程 MCP 调用按高风险审批。工具及返回结构见 [Agent 手册](skills/mesh-platform/SKILL.md)。
 
-Cloudflare 控制台 → My Profile → API Tokens → Create Token，权限至少包含：
+## 设备与运维
 
-- Account → Workers Scripts → Edit
-- Account → D1 → Edit
-- Account → Account Settings → Read（读取 workers.dev 子域）
+- **文件与终端**支持多设备目录树、文件编辑与预览、跨机流式传输和多路网页终端。全屏终端页签菜单可打开当前目录树与 termBot；termBot 会话按终端隔离，只服务当前终端所属设备：读终端输出、列/读/写当前设备文件、查端口服务并生成打开链接（子路径/子域/hash/自动分配/直连）、调用快捷命令与代码片段、查/建定时任务（创建目标只能是当前设备），也可通过该终端输入通道发送命令。计划模式只读，写操作按模式逐条确认。终端页「termBot 历史」保存对话到 D1；在线记录可继续使用原终端，失联记录可只读查看、删除，或确认后在原设备/新设备新开终端恢复。恢复时未确认命令标为跳过，不会自动执行。旧浏览器记录在首次打开历史时迁移；系统设置中的 termBot 保留期默认 30 天，设为 `0` 可关闭清理。
+- **终端提示命令集**在「设置 → 系统设置 → 终端」管理。终端先显示历史与整行命令提示，再非阻塞加载 `/hint-catalog.json` 的 750 个根命令目录，合并 motty 风格引擎给出的子命令、参数和字面值提示；抑制规则命中时只回退旧候选。系统/运维、Windows、Git、Docker/K8s、前端、后端、AI CLI、数据库和网络工具可分别启停；自定义集合用 `{"name":...,"commands":[slim nodes]}` 格式，可在树形面板或源码 JSON 间双向编辑，旧版逐行命令会在读取时自动转换为目录。AI 可从关键词、公开链接（可多个）或资料文本生成同格式草稿，确认后才保存。
+- **终端路径补全与会话历史**：路径参数或含 `/`、`~/`、`./`、`../` 的当前词，按终端起始目录（缺失时设备主目录）经现有只读文件列表接口防抖补全并缓存；目录补尾分隔符。历史候选按 peer + session 隔离，同设备持久历史只作为新会话的回退来源。
+- **服务访问**允许登录用户通过 `/svc/<机器>/<端口>`、配置好的服务子域或预览 hash 地址直达监听端口（三种打开方式见下）。服务页分「已配置服务 / 端口清单（探测发现）」两页签。端口标记控制显示名称、入口路径、允许的映射域名和访客可见性。访客权限按端口标记、设备覆盖、全局默认解析。Paseo 端口访问依赖 daemon 的隧道能力；SSH 设备走公网直连转发（见下），三种入口与 Paseo 设备一致，另可直连自身 IP:端口。
+- **文件操作与传输**：Ctrl+C / V / X 只在点中文件或目录时触发，不劫持系统复制粘贴；传输记录为源 → 操作 → 目标，收在文件页右上角传输图标抽屉里（进行中角标计数，可重试/取消/清除），完成或失败发 PC 桌面通知（抽屉与系统设置可开关）。通道离线时文件操作自动换其他通的通道（P/K/S）或重连重试。
+- **终端标签**编号由服务端统一分配、是标签稳定身份不回收给其他会话，终端页与群聊添加列表同号同色同序；已结束标签保留（状态只在颜色点 title 显示），群聊可选已结束终端，写入或打字时自动原地重启、序号不变。标签 ⋯ 菜单首项「打开服务」弹窗看该设备服务与探测端口。
+- **设备管理**：设备行图标直达该设备终端/文件，编辑/删除同为图标按钮；编辑面板按基本信息 + Paseo/Kettu/SSH 通道卡片分层，各通道「查看凭证」直接点开复制（SSH 密码/私钥、Paseo 配对链接、Kettu 连接凭证，配对链接一次性已消耗），经登录会话 HTTPS 返回且 `no-store`。
+- **定时任务**支持循环和一次性计划。命令在目标设备执行，定时 Agent 任务由云端 Agent 承接。执行时选定通道不通会自动探测其他通道（Paseo>Kettu>SSH），用通的通道整轮执行，超时不切通道重跑。
+- **设备监控**按周期采集 CPU、内存和磁盘指标。控制台「监控」展示趋势和告警，可配置阈值及 Webhook。Agent 通过只读 `platform_query` 查看最新采样和未恢复告警。
+- **备份**支持在已登录浏览器加密导出平台配置，导入前可以校验并预览。导入文件上限 16 MiB、最多 100,000 条。
 
-记下 Account ID（控制台右侧栏）和 Token。**Token 只放环境变量，不要写进代码或提交到仓库。**
+### 服务子域映射
 
-### 2. 一键部署
+- 服务地址形如 `https://<设备名slug>-<端口>.<域名><入口路径>`。设备名先按小写、非字母数字折叠为 `-` 生成 slug；没有设备名匹配时再按端口标记名称唯一匹配。多义地址返回 409 并列出候选，无匹配或域名未获准返回 404。
+- 「设置 → 系统设置 → 服务访问」维护有序域名池，默认 `svc.example.com`，顺序即链接优先级；同时维护平台主域名，默认 `paseoterm.svc.example.com`。域名池或平台主域名任何一个为空都会禁用子域入口，`0` 视为空项；解析、链接和换票全部读取这两项设置。
+- 每个端口标记可限制 `allowed_domains`：缺省或 `null` 表示域名池全部域名，空数组表示不开放子域、只保留 `/svc`。链接按域名池顺序与允许列表求交集。
+- 登录平台时，example.com 同注册域还会种 `mesh_svc` 父域 Cookie，仅用于服务子域和 `/svc` 私密端口，平台 API 不认它。平台登录 Cookie 为 `mesh_session`，在平台主域名下以 `Domain=.<平台主域名>` 种下，自身与子域共享（旧 `__Host-mesh_v2_session` 登录时清除、有效期内仍被接受）。`svc.example.com` 收不到 `mesh_svc`，首次访问仍需主站换票并种 host-only 服务 Cookie。服务会话有效期 8 小时，短于平台 24 小时会话；登出会清除 `mesh_svc` 与 `mesh_session`。
+- **预览 hash 入口（第三种打开方式）**：把 Cloudflare Pages 部署版本号地址 `https://<hash>.<平台主域名>` 映射到设备服务端口，根路径打开、无需配置外部域名 DNS。hash 是 Pages 每次部署生成的版本号（如 `95325690`），从 Pages 项目部署列表复制，或配置 Token 后在平台内拉取（见下）。入口在「设置 → 系统设置 → 服务访问 → 预览hash域名」页签（与平台主域名、服务子域域名三页签切换），总开关默认关，开启后启用的映射才生效；同一 hash 同时只能一条启用记录，启用新记录自动停用旧的。没有启用映射的 hash 打开平台面板入口。占用中的旧版本预览链接会变成服务入口，停用或删除映射即释放。
+  - **双向 id 关联**：映射记录与服务记录互相存对方 id，不靠 hash 值或端口拼凑。关联服务时端口只读回显、服务改端口映射自动跟随；改映射的 hash，服务侧自动看到新 hash。删服务或删映射自动解除对方关联。服务页端口编辑弹窗里可下拉选择已有 hash，或手动输入新 hash 同步在全局创建记录并关联。
+  - **提前录入**：全局添加映射只填 hash 即可保存为未完成记录（设备/端口为空时强制禁用、不能启用），之后在服务菜单选择它关联，补齐后即可启用。攒 hash 的办法是多部署几次 Pages 项目，每次部署多一个版本号地址。
+  - **部署记录导入**：在该页签配置一次 Cloudflare API Token（账号 ID + Pages 项目名，项目名默认从平台主域名推导），点「获取部署记录」弹窗分页列出可用 hash，已配置的标绿，复选即可批量添加为映射记录。Token 请只给最小权限：自定义令牌只添加 Account → Cloudflare Pages → Read（查看部署记录），账号资源限定为当前账号；不要使用 Global API Key，不要给编辑/部署权限。Token 只保存在服务端，界面只显示掩码，绝不下发浏览器。
+  - **自动分配**：服务页「打开」悬停菜单有「自动分配链接」、⋯ 菜单有「复制自动分配链接」。自动分配的来源是部署记录中当前未绑定的 hash（不在映射表里的部署 hash；映射表里的记录不管有没有关联都不参与自动分配），按部署时间最早优先挑一个，创建映射关联该服务并启用后打开/复制。服务已绑定固定（手动/永久）hash 时直接使用固定 hash（停用状态也会重新启用并停用已有临时租约），不再分配临时；已有自动 hash 时直接用现有的，不重复分配。映射表操作列「转换」按钮可在临时（自动分配、带租约）与永久（手动固定、永不回收/抢占）之间互转，编辑保存不改变策略；删除映射需二次确认，添加/编辑在弹窗完成。需要已配置 Cloudflare API Token 且总开关开启，否则入口置灰并标明原因；分配顺序：①部署记录未绑定 hash ②回收过期 auto 租约 ③池仍满时按设置「池满时抢占最久未访问」（默认开启）抢占最久未访问的 auto 租约——解除原服务关联、hash 分给新服务并在界面消息里说明原属服务，原服务下次自动分配重新领一个；手动映射永不抢占。关闭该开关时池满明确提示失败；没有可抢占的 auto 租约时同样提示失败。自动分配的记录带租约（设置里可改天数，默认 7 天，0 = 不回收）：经 hash 访问自动续期，过期未访问的在下次自动分配时懒回收释放，hash 回到未绑定可再分配；手动/固定映射永不回收。服务编辑弹窗与全局添加映射的 hash 下拉是去重集合：映射表中未关联的记录 + 部署记录中未绑定的 hash（配了 Token 才有，选中保存时同步创建映射）+ 当前服务已绑定的 hash（标「当前」，防止点掉后选不回来），也可手动输入新 hash。
+  - **失效 hash 清理**：映射的 hash 不在 Pages 部署记录列表里了（部署被删除）即判定失效并自动移除、解除服务关联，弹窗列出废弃的 hash 与原关联服务，用户手动关闭。判定只在配了 Token 且成功拉取完整部署列表（分页拉全）时进行；拉取失败或没配 Token 时绝不清理，避免误杀。触发时机：获取部署记录时、自动分配时、打开预览hash设置面板时。已删除的记录不会重复弹窗。
+  - **Cookie 父域共享**：平台登录 Cookie `mesh_session` 以 `Domain=.<平台主域名>` 种下，主站自身与 hash 子域都能收到，私密服务经 hash 打开免换票。注意 `pages.dev` 是公共后缀，共享范围只到平台主域名这一层，不会跨到其他 Pages 项目。
+  - **SSH 设备直连转发**：SSH 设备能添加即 Worker 能连其 SSH 端口、公网可达，服务转发由 Worker 直连 `<SSH 主机>:<服务端口>`（TCP socket 上说 HTTP，fetch 裸 IP 会被 Cloudflare 以 1003 拒绝）（协议按最近一次端口探测结果），不新建 SSH 连接；子路径、子域、预览 hash 三种入口界面与 Paseo 设备一致，底层分发时做兼容转换，另可直连设备自身 IP:端口。多通道设备优先 Paseo 隧道，其次 Kettu 转发，Paseo/Kettu 不可用时才降级 SSH 直连。弊端：服务端口必须做公网映射/防火墙放行（只映射 SSH 端口时转发失败，错误页会说明）；服务本身暴露在公网，平台登录保护挡不住别人直连 IP:端口；目标服务看到的源 IP 是 Cloudflare 出口 IP；HTTPS 自签/过期证书无法校验会报错，需受信任证书或改用 HTTP 端口。
+  - **Kettu 通道（标识 K）**：第三种设备通道，与 Paseo/SSH 可共存，优先级 Paseo>Kettu>SSH，在线点按 P/K/S 组合显示。设备装 Kettu daemon（`curl -fsSL https://kettu.sh/install | sh`），`kettu pair -y` 生成配对链接（不加 -y 须在机器终端确认批准）粘贴到添加设备即可；自建中继（`kettu relay use <链接>`）或直连地址随链接带入、免账号，官方中继需在设备配置里另行配置同一 Kettu 账号凭证（可选填：点「登录 Kettu 账号」设备码登录自动续期，或手动粘贴 access/kr1. relay token；设备已登录不算，平台作为连接方也要证明账号，否则中继以 4403 拒绝；自建中继/直连不填）。平台以自有 X25519 设备钥匙经 Noise IK 连接：终端、文件全盘读写、exec（终端封装）、服务转发（core:forward 到回环端口，内网服务免公网映射）、端口探测与监控均对齐其他通道；降级粗颗粒，命令超时不切通道重跑。
+  - **三种打开方式对比**：路径 `/svc/<机器>/<端口>` 零配置、靠代理改写，复杂应用可能有兼容问题；服务子域需自备通配域名，根路径完整体验；预览 hash 无需外部域名、根路径打开，代价是一个 hash 绑一个服务、需手动攒部署版本号。服务页「打开」按钮悬停或点击弹出入口选择层（点击不直接跳转），在层里选入口再打开，未配置的方式置灰；⋯ 菜单可复制三种链接。
+- 私密端口的浏览器鉴权顺序为：host-only 服务 Cookie → `mesh_svc` 父域 Cookie → Bearer → HTML 换票跳转。非 HTML/API 请求在无凭据时返回 401 JSON，不跳登录页。公开端口保持免登录。
+- 直连 `workers.dev` 伪造 `x-forwarded-host` 只能改变 Worker 的路由目标，不能跳过上述鉴权或放宽域名白名单，这是已知残余面；DNS 重绑定和范围内设备脚本等 SCOPE 残余风险仍然存在。
+
+### D1 保留与用量
+
+免费版 D1 每日额度为读 500 万行、写 10 万行，单库上限 500 MB。日额度在 UTC 午夜重置。D1KEEP 统计平台估算用量，读写保险丝默认在各自额度的 60% 提醒、80% 严重告警。
+
+默认保留终态任务 14 天、定时任务副账 3 天、Agent 运行及步骤 7 天、完整工具输出 3 天、监控样本 7 天、告警、幂等回执、用量日桶和 termBot 记录各 30 天。正式 Cron 日志单独配置，默认 30 天。聊天消息保留期默认 `0`，关闭按天清理，会话闲置清理另行生效。
+
+「设置 → 系统设置 → D1 保留与用量」提供当日用量、阈值、保留期和「立即清理」。手动清理按用户选择的项目与时间范围执行。Agent 的 `platform_query` 仅有查询权限。
+
+## Cloudflare 部署
+
+准备 Python 3 与 `requests`、Node.js 22 或更新版本（含 npm），并将 Cloudflare 账号 ID 和可编辑 Workers 与 D1 的 API token 分别注入 `CF_ACCOUNT_ID` 与 `CF_API_TOKEN`。命令中的尖括号内容是占位符。
 
 ```bash
-git clone <你的仓库地址> paseoTerm && cd paseoTerm
-CF_ACCOUNT_ID='<你的 Account ID>' CF_API_TOKEN='<你的 API Token>' python3 deploy/deploy.py
+CF_ACCOUNT_ID='<CF_ACCOUNT_ID>' CF_API_TOKEN='<CF_API_TOKEN>' python3 deploy/deploy.py
 ```
 
-脚本自动完成：构建前端 → 创建/复用 D1 数据库 `paseo-mesh-db` 并应用 schema → 生成登录令牌 `.mesh-token` 与主密钥 `.ssh-master-key`（0600，只存部署机）→ 上传 Worker `paseo-mesh`（绑定：D1 `DB`，plain_text 变量 `MESH_TOKEN`、`SSH_MASTER_KEY`、`WORKER_ORIGIN`）→ 启用 workers.dev 入口 → 自检并输出控制台地址。
+1. 脚本构建前端资源并上传至 Workers Static Assets。随后创建或复用 D1 数据库，并应用 `worker/worker.js` 的 `SCHEMA`。
+2. 脚本生成或复用部署机上的 `.mesh-token` 和 `.ssh-master-key`。更新部署保留这两个文件以延续登录和解密既有数据。
+3. 脚本上传 Worker、配套模块与绑定，启用 `workers.dev` 入口。
+4. `verify` 阶段检查 API 鉴权、构建版本、根入口（旧 `/v2`、`/classic` 重定向）和前端子路由，并把结果写到 `deploy/verify-output.txt`。
 
-> 更新部署保留 `.mesh-token` 和 `.ssh-master-key` 两个文件，否则登录令牌变化、已存凭据无法解密。文本变量一律用 plain_text 绑定，不要改成 secret_text。
+### 为什么部署两个：Worker 主体 + Pages 前门
 
-### 3. 登录与配置
+完整部署由两部分组成，这是有意设计，不是冗余：
 
-1. 打开部署输出的地址（形如 `https://paseo-mesh.<你的子域>.workers.dev`），用 `.mesh-token` 文件里的令牌登录（24 小时会话 Cookie）。
-2. 「设置 → Agent → 端点与模型」填 OpenAI 兼容端点（Base URL + API Key）并选模型，群聊 Agent 才能工作；不配也能用终端/文件/监控。
-3. 可选：绑定自有域名到 Worker，并在「设置 → 系统设置 → 服务访问」配置平台主域名与服务域名池（形如 `svc.example.com`，需通配 DNS + 路由到本 Worker），开启服务子域入口。不配域名池则只有 `/svc` 入口。
+- **Worker 是平台主体**：API、云端 Agent、服务隧道、静态前端都在 Worker 里，`deploy/deploy.py` 部署的就是它。
+- **Pages 是前门**：一个只做转发的 Pages 项目（Service Binding 指向 Worker），它提供平台主域名 `xxx.pages.dev`，以及每次部署生成的版本号 hash 子域 `<hash>.xxx.pages.dev`。预览 hash 打开方式映射的正是这些 hash 地址，登录 Cookie 的父域共享（`Domain=.<平台主域名>`）也建立在主域名上——没有 Pages，就没有 hash 地址可用，私密服务经 hash 打开免换票也无从谈起。
 
-### 给 AI 的一键部署提示词
+只部署 Worker 平台也能用：路径 `/svc/...` 打开零配置可用，配好通配域名后服务子域打开也可用；代价是没有 `pages.dev` 主域名、没有预览 hash 第三种打开方式。想要完整体验（尤其免外部域名的 hash 入口），Worker 和 Pages 都要部署：先部署 Worker，再部署 Pages 前门并把平台主域名填进系统设置。
 
-把下面整段复制给任意 AI 编程助手，它会替你完成部署：
+### 服务子域代理
 
-```text
-请帮我把 paseoTerm 部署到我的 Cloudflare 账号。仓库已克隆到当前目录。
-我会提供：CF_ACCOUNT_ID 和 CF_API_TOKEN（权限含 Workers Scripts Edit、D1 Edit、Account Settings Read）。
-步骤：
-1. 检查本地 Python 3 + requests、Node.js 22+ 是否就绪，缺什么先装。
-2. 运行：CF_ACCOUNT_ID='<我给的>' CF_API_TOKEN='<我给的>' python3 deploy/deploy.py
-3. 部署脚本会自动建 D1、生成 .mesh-token/.ssh-master-key、上传 Worker 并自检；
-   不要把任何令牌写进代码、日志或提交到 git；.mesh-token 内容只告诉我本人。
-4. 把输出的控制台地址和登录方式告诉我，并提醒我备份 .mesh-token 与 .ssh-master-key。
-5. 若 verify 阶段报 BLOCKED，先等 30 秒用 curl 复查根路径和 /promo.html 的状态码与内容类型，
-   传播延迟导致的误报不要重复部署。
+服务子域需要 Cloudflare 侧的薄代理配合，DNS、证书和代理路由不属于本仓库部署脚本：
+
+- 为 `*.svc.example.com` 配置通配 DNS（橙色云代理），并把主入口 `paseoterm.svc.example.com` 及需要转发的服务子域路由到 `paseoterm-proxy` Worker。
+- 代理应透传 HTTP 方法、请求体、查询串和 WebSocket，并设置 `x-forwarded-host` 为原始主机名、`x-forwarded-proto: https`。只转发 `<slug>-<port>` 形式（例如 `alpha-box-3000`）；其他 `*.svc.example.com` 子域继续指向原有站点，具体主机名路由优先于通配路由。
+- mesh Worker 会再次用系统设置中的域名池校验主机名，然后解析设备、端口和 `allowed_domains`。代理层的放行不能替代 Worker 鉴权。
+- 直连服务时，服务自身的 `Set-Cookie` 会改写到服务根路径并保持 host-only；mesh 自己的平台 Cookie、`mesh_svc` 和内部标记不会转发给服务。
+
+API 客户端以 Cookie 为主。先登录并保存 Cookie jar；`svc.example.com` 服务子域会自动带上 `mesh_svc`：
+
+```bash
+curl -c /tmp/mesh.cookies -sS -X POST \
+  https://paseoterm.svc.example.com/api/login \
+  -H 'content-type: application/json' \
+  --data '{"token":"<MESH_TOKEN>"}' >/dev/null
+curl -b /tmp/mesh.cookies https://alpha-box-3000.svc.example.com/
 ```
 
-## 添加设备
+`svc.example.com` 与主站不同注册域，仍走一次性换票。JSON 模式返回票据后，到服务主机 `/.mesh-auth` 换取该主机自己的服务 Cookie：
 
-### Paseo 配对
+```bash
+curl -sS -H 'Authorization: Bearer <MESH_TOKEN>' -H 'Accept: application/json' \
+  'https://paseoterm.svc.example.com/api/dommap/ticket?host=alpha-box-3000.svc.example.com&next=/'
+# 从返回的 ticket 继续，票据 60 秒内一次性有效：
+curl -c /tmp/qzz.cookies \
+  'https://alpha-box-3000.svc.example.com/.mesh-auth?ticket=<ticket>&next=/'
+curl -b /tmp/qzz.cookies https://alpha-box-3000.svc.example.com/
+```
 
-1. 在目标设备安装并启动 Paseo daemon（版本注意见上）。
-2. 在 daemon 侧生成配对链接（pairing offer）：链接里含 serverId、daemon 公钥和 relay 地址。**配对链接等于全权凭证**，不要发到公开渠道。
-3. 平台「添加设备」→ 粘贴配对链接 → 可选填 Provider/工作目录 → 保存。添加后平台立即探测在线状态，在线点变绿 P 即通。
-4. 换 daemon 或链接失效时，在设备编辑里粘贴新链接即可，不用删了重加。
+Bearer 是备选，可直接请求私密服务子域或 `/svc`，不必换票：
 
-### SSH
+```bash
+curl -H 'Authorization: Bearer <MESH_TOKEN>' \
+  https://alpha-box-3000.svc.example.com/
+```
 
-「添加设备」→ SSH：填主机、端口、用户，选密码或私钥认证，粘贴凭据。可用「测试连接」先探端口横幅（只验连通，不验凭据）。保存后在线点变绿 S。
+Bearer 是平台级令牌，泄露面等同于平台登录态；每端口独立令牌列为后续可选。票据和 `mesh_svc` 都复用现有 `MESH_TOKEN` 派生 HMAC，不引入新的硬编码密钥。
 
-### 双通道
+- cnb 推送统一使用 HTTPS 和 access token。部分环境的 SSH 22 端口出站受限。仓库 HTTPS 地址形如 `https://cnb.cool/<组织>/<仓库>.git`，用系统凭据管理器或 Git 提示提交 token。
+- Cloudflare Worker 的文本变量一律声明为 `plain_text`，禁止使用 `secret_text`。D1、Durable Object 和静态资源使用各自的资源绑定类型。
+- `SCHEMA` 必须是可原样执行的静态 SQL，禁止 `${}` 插值。`deploy.py` 静态抽取模板正文并原样应用。需要插值的 SQL 和迁移 DDL 放到 `ensureInit`。
+- 消息删除和回滚依赖 `ensureInit` 中的 `conversations.context_summary_cursor` 迁移和消息删除触发器。`llm_settings.session_ctx_turns` 由同一入口迁移，既有配置默认取 `0`。升级验收可在测试会话验证轮次轮换、摘要保护和删除同步。
 
-编辑已有设备时，Paseo 与 SSH 两段都可填：给 SSH 设备补配对链接、给 Paseo 设备补 SSH 都行。双通时在线点纯绿，Paseo 不可用整轮自动切 SSH。
+## 开发与分支
 
-## 服务打开方式与预览 hash
-
-- **路径** `/svc/<机器>/<端口>`：零配置，靠代理改写，复杂应用可能有兼容问题。
-- **服务子域**：需自备通配域名（通配 DNS + 路由到 Worker），根路径完整体验。
-- **预览 hash**：把 Cloudflare Pages 部署版本号地址 `https://<hash>.<平台主域名>` 映射到设备服务端口，根路径打开、无需外部域名 DNS。hash 是 Pages 每次部署生成的版本号，多部署几次即可攒多个。在「设置 → 系统设置 → 服务访问 → 预览hash域名」页签维护（与平台主域名、服务子域域名三页签切换），总开关默认关；同一 hash 同时只能一条启用；没有启用映射的 hash 打开平台面板；停用/删除映射即释放该预览链接。
-  - 映射与服务记录双向 id 关联：关联服务时端口只读回显、服务改端口自动跟随，改 hash 服务侧自动看到。只填 hash 可提前录入未完成记录，之后在服务菜单选择关联补齐启用。
-  - 配置一次 Cloudflare API Token 后可拉取部署记录复选批量添加。Token 只给最小权限：自定义令牌只添加 Account → Cloudflare Pages → Read，账号资源限定当前账号；不要用 Global API Key。Token 只存服务端，界面只显示掩码。
-  - **自动分配**：服务页打开/复制菜单有自动分配入口，从部署记录未绑定的 hash 里挑最早部署的创建映射关联；已有 hash 直接用现有的。auto 记录带租约（默认 7 天可改，0=不回收），访问续期、过期懒回收；池满时默认抢占最久未访问的 auto 租约（可关），手动映射永不抢占/回收。
-  - **失效清理**：hash 不在部署记录列表即自动移除并弹窗告知；没配 Token 或拉取失败时不清理。
-  - 登录 Cookie 以 `Domain=.<平台主域名>` 种下，主站与 hash 子域共享，私密服务经 hash 打开免换票；`pages.dev` 是公共后缀，共享只到平台主域名层。
-- **SSH 直连转发弊端**：服务端口必须公网映射；服务本身暴露公网，平台登录挡不住直连 IP:端口；源 IP 为 Cloudflare 出口；HTTPS 自签证书无法校验。
-- **为什么部署两个**：Worker 是平台主体（API/Agent/隧道/前端）；Pages 前门提供 `xxx.pages.dev` 主域名与每次部署的 hash 子域，预览 hash 与 Cookie 父域共享都依赖它。只部署 Worker 也能用路径/子域入口，但没有 hash 方式。
-
-## 常见问题
-
-- **群聊一直排队**：先确认已配置 Agent 端点与模型、额度充足；运行记录页看失败原因。
-- **设备显示离线**：Paseo 查 daemon 是否在跑、relay 是否可达；SSH 查端口映射/防火墙。添加/重新启用后平台会立即探测，不用等。
-- **服务子域打不开**：确认域名池已配置、通配 DNS 已代理、端口标记的 allowed_domains 没把该域名排除；SSH 设备走直连转发，确认服务端口已做公网映射/防火墙放行。
-- **换了部署机**：把 `.mesh-token`、`.ssh-master-key` 一起迁过去再部署。
-- **界面是旧版**：PWA/浏览器缓存，强制刷新或清缓存。
-
-## 开发
+`web/` 使用 Vite、React 19、TypeScript 和 `@lobehub/ui`。常规 Web 开发需要同源 Worker 提供实时设备数据。
 
 ```bash
 npm --prefix web ci
-npm --prefix web run dev   # 前端开发，需同源 Worker 提供数据
-python3 scripts/check-i18n.py   # i18n 门禁：1348 keys × 7 locales
+npm --prefix web run dev
+node scripts/build-platform-skill.mjs
 ```
 
-目录：`worker/`（Worker API、云端 Agent、Paseo/SSH 引擎）、`web/`（控制台前端）、`deploy/`（部署脚本）、`skills/mesh-platform/`（Agent 手册）、`cli/`（命令行客户端）、`adapter/`（回滚备用本地 Adapter）、`docs/`（设计文档）。
+- `mock` 是纯前端演示分支，通过浏览器内的模拟 API 提供数据，可直接用 Vite 预览界面。
+- `nocf` 是自托管分支，使用 Node.js 24+、SQLite 和 `server/main.js` 提供本地服务。
 
-## 许可证
-
-[AGPL-3.0](LICENSE)。在线全文：https://www.gnu.org/licenses/agpl-3.0.txt
+| 路径 | 内容 |
+| --- | --- |
+| `worker/` | Worker API、云端 Agent、Paseo/Kettu/SSH 引擎 |
+| `web/` | Web 控制台（根路径）与宣发页 `promo.html` |
+| `deploy/` | Cloudflare 部署、自检和设备导入脚本 |
+| `skills/mesh-platform/` | Agent 手册源，经脚本生成 `worker/platform-skill.js` |
+| `cli/` | 命令行客户端及其使用说明 |
+| `adapter/` | 回滚备用的本地 Adapter |
+| `docs/`、`archive/` | 历史设计和轮次记录 |

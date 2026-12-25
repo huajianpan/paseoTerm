@@ -118,7 +118,7 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
   return <>
     <Modal open={open} onCancel={onClose} className="mesh-termbot-history-modal" title={<Flexbox horizontal align="center" gap={8}><History size={17} />{t("termBot 历史")}</Flexbox>} width="min(100vw - 2rem, 64rem)" footer={null}>
       <Flexbox gap={12} style={{ height: "min(600px, 90dvh)", minHeight: 0 }}>
-        <Feedback error={error} />
+        <Feedback inline error={error} />
         <Flexbox horizontal gap={8} align="center" style={{ flexWrap: "wrap" }}>
           <Text type="secondary" fontSize={12} style={{ flex: 1 }}>{t("在线记录可继续使用原终端；失联记录可查看、删除或恢复。")}</Text>
           <Button htmlType="button" size="small" variant="outline" icon={<Trash2 size={14} />} disabled={!rows.some((row) => row.status !== "live")} onClick={() => setClearOffline(true)}>{t("清空失联记录")}</Button>
