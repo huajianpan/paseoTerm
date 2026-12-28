@@ -2,9 +2,9 @@
 
 # 云端 Agent（Worker Agent）设计文档
 
-> 目标：把 Agent 本体从客户机搬进 paseoTerm 的 Cloudflare 后端。用户只给一个 Paseo 配对链接、或一套 SSH 账号密码，云端 Agent 就能通过已落地的云端通道（paseo-engine / ssh-engine）操作那台机器：LLM 在 Worker/DO 里"思考 → 调工具 → 看结果 → 再思考"形成闭环。LLM 端点、模型、运行模式（询问 / 自主）在 paseoTerm 平台内动态配置。
+> 目标：把 Agent 本体从客户机搬进 paseoTerm 的 Cloudflare 后端。用户只给一个 Paseo 配对链接、一个 Kettu 配对链接、或一套 SSH 账号密码，云端 Agent 就能通过已落地的云端通道（paseo-engine / kettu-engine / ssh-engine）操作那台机器：LLM 在 Worker/DO 里"思考 → 调工具 → 看结果 → 再思考"形成闭环。LLM 端点、模型、运行模式（询问 / 自主）在 paseoTerm 平台内动态配置。
 >
-> 本文档只做设计，不含实现。调研对象：同作者（GitHub `t8y2`）的 Motty 与 DBX 两个开源项目的 Agent 实现；映射基线：本仓库 `worker/worker.js`（7791 行）与两个引擎的现状（2026-11-23）。
+> 本文档只做设计，不含实现。调研对象：同作者（GitHub `t8y2`）的 Motty 与 DBX 两个开源项目的 Agent 实现；映射基线：本仓库 `worker/worker.js`（7791 行）与两个引擎的现状（2026-11-23；后续新增 Kettu 通道与 `worker/kettu-engine.js`）。
 
 ---
 
@@ -93,16 +93,17 @@
 
 以下均已落地并在生产运行，本设计不重造：
 
-- **云端通道**：MeshRoom DO 持有连接——Paseo peer 经 `PaseoClient`（`worker/paseo-engine-entry.ts`）走 relay+Noise 直连 daemon；SSH peer 经 `createCloudSsh`（`worker/ssh-engine-entry.ts`，EdgeSSH）直连。派发入口 `/internal/dispatch` 云端优先、单 settle 路径 `applyAdapterResult()`、批次结算 `maybeFanIn()` 均可复用（`worker.js:975/1040/2238`）。
+- **云端通道**：MeshRoom DO 持有连接——Paseo peer 经 `PaseoClient`（`worker/paseo-engine-entry.ts`）走 relay+Noise 直连 daemon；Kettu peer 经 `createKettuEngine`（`worker/kettu-engine.js`）以 Noise IK + X25519 设备钥匙经 Kettu 中继或直连；SSH peer 经 `createCloudSsh`（`worker/ssh-engine-entry.ts`，EdgeSSH）直连。派发入口 `/internal/dispatch` 云端优先、单 settle 路径 `applyAdapterResult()`、批次结算 `maybeFanIn()` 均可复用（`worker.js:975/1040/2238`）。
 - **任务系统**：`tasks` 表（kind/status/result/error/agent_id/batch_id）+ `messages` 表（kind 含 chat；历史批次卡为 summary）+ 页面任务卡与群聊广播。注意硬约束：`TASK_TIMEOUT_MS = 180000`，`sweepStaleTasks()` 按 `created` 年龄把 queued/dispatched/running 判 timeout（`worker.js:329/1004`）——**云端 Agent 的长运行不能直接骑一张 tasks 行**，§5.6 给解法。
 - **DO 节律**：`alarm()` 每 `CLOUD_ALARM_MS = 120000` 跳一次（`worker.js:2220/365`），已承载 presence 巡检；DO 可被逐出、内存态（paseoClients 等）皆按缓存设计、真状态在 D1——云端 Agent 必须延续这个纪律。
-- **凭据信封**：AES-GCM + `SSH_MASTER_KEY`（`encryptCloudSshKey/decryptCloudSshKey`，`worker.js:438-456`），已用于 `ssh_cloud_peers.key_enc` 与 `paseo_cloud_peers.offer_enc`。LLM api_key 沿用同一信封。
+- **凭据信封**：AES-GCM + `SSH_MASTER_KEY`（`encryptCloudSshKey/decryptCloudSshKey`，`worker.js:438-456`），已用于 `ssh_cloud_peers.key_enc`、`paseo_cloud_peers.offer_enc` 与 `kettu_cloud_peers.cred_enc`。LLM api_key 沿用同一信封。
 - **单次执行上限**：SSH exec 120s（`CLOUD_SSH_EXEC_TIMEOUT_MS`）、派发级 170s（`*_DISPATCH_TIMEOUT_MS`）——这是单步工具的天然时间盒。
 - **页面形态**：已有设置类弹窗族（provider 弹窗、peer 编辑弹窗、添加客户端弹窗）与任务卡、消息流（含 kind 扩展先例）。配置 UI 与批准卡都有现成的视觉与交互母体。
 
 **引擎能力面（工具的原料）**：
 
 - SSH 引擎导出：`exec / upload / openTerminal`（常驻 shell 通道）/ SFTP 全套 `fsHome fsList fsRead（带 maxBytes 与 truncated 标志） fsWrite fsMkdir fsRemove fsRename`。
+- Kettu 引擎导出：`exec / openTerminal / fsHome / fsList / fsRead（带 maxBytes 与 truncated 标志）/ fsReadStream / fsWrite / fsWriteStream / fsMkdir / fsRemove / fsRename`，以及 `forward`（`core:forward` 到回环端口）、`ports` 端口探测与 `probe`；连接经 Noise IK + X25519 设备钥匙，支持 Kettu 中继或直连。
 - Paseo 引擎 `PaseoClient`：`createTerminal / subscribeTerminal / captureTerminal / killTerminal`、`listDirectory / readFileBytes（1MiB 上限） / writeFile（base64 + 乐观并发 expectedModifiedAt/Revision） / createFileEntry / deleteFileEntry / renameFileEntry / duplicateFileEntry / directorySuggestions`；以及 `createAgent / runAgentTurn`——后者是"调客户机上的 agent"，**明确不进云端 Agent 的工具集**（那是被替代的对象，只保留在旧派发路径里）。
 
 ---
@@ -122,7 +123,7 @@ MeshRoom DO ── 步进器 stepper ──► LLM 端点（OpenAI 兼容，fetc
    │          Gate（风险分级 → 裁决：直跑 / 待批准 / 手打确认 / 硬拒）
    │               │ 直跑或批准后
    │               ▼
-   │          工具执行层 ──► paseo-engine（PaseoClient）/ ssh-engine（exec·SFTP·终端）
+   │          工具执行层 ──► paseo-engine（PaseoClient）/ kettu-engine（终端·文件·exec）/ ssh-engine（exec·SFTP·终端）
    │               │ 结果（截断/脱敏/大输出落 D1 给句柄）
    └───────────────┘ 回填上下文 → 下一步（alarm 兜底推进 / 事件即时 kick）
    │
@@ -140,12 +141,12 @@ MeshRoom DO ── 步进器 stepper ──► LLM 端点（OpenAI 兼容，fetc
 
 ## 4. 工具集设计
 
-### 4.1 共同工具面（两种 peer 尽量同名同形）
+### 4.1 共同工具面（三类 peer 尽量同名同形）
 
 | 工具 | 参数 | 返回要点 | Kind | 原料 |
 |---|---|---|---|---|
-| `run_command` | `command`（≤8 KiB）、`timeout_s`（默认 60，上限 120） | exit_code、stdout、stderr（合并策略见 §4.3） | Exec | SSH：`engine.exec`；Paseo：隐藏终端 + 标记捕获（现 `paseoExec` 的机制） |
-| `term_start` | `command` | `job_id` | Exec | SSH：`openTerminal` 后台化；Paseo：`createTerminal`+`subscribeTerminal` |
+| `run_command` | `command`（≤8 KiB）、`timeout_s`（默认 60，上限 120） | exit_code、stdout、stderr（合并策略见 §4.3） | Exec | SSH/Kettu：`engine.exec`；Paseo：隐藏终端 + 标记捕获（现 `paseoExec` 的机制） |
+| `term_start` | `command` | `job_id` | Exec | SSH/Kettu：`openTerminal` 后台化；Paseo：`createTerminal`+`subscribeTerminal` |
 | `term_poll` | `job_id`、`offset` | 增量输出、`running` 标志 | Read | DO 内输出环形缓冲 + D1 溢出（§4.3） |
 | `term_stop` | `job_id` | — | Exec | `killTerminal` / 关 shell 通道 |
 | `list_dir` | `path` | 条目数组 `{name, kind, size, modified_at}`，截断标志 | Read | `fsList` / `listDirectory` |
@@ -157,9 +158,10 @@ MeshRoom DO ── 步进器 stepper ──► LLM 端点（OpenAI 兼容，fetc
 | `read_tool_output` | `output_id`、`offset` | 大输出的后续切片 | Read | D1 `agent_tool_outputs` |
 | `ask_user` | `question` | （不直接执行；见 §6.4） | — | run 转 `awaiting_input` 的显式出口 |
 
-### 4.2 两种 peer 的差异（如实标注，不假装统一）
+### 4.2 三类 peer 的差异（如实标注，不假装统一）
 
 - **SSH peer**：`run_command` 是真 exec（无 shell 状态延续）；需要有状态 shell（cd、环境变量、交互程序）时用 `term_*`。文件工具走 SFTP，路径为远端绝对路径（`~` 由 `fsHome` 展开）。二进制文件：`read_file` 检出二进制时只回元数据（大小/mime/前 64 字节 hex 摘要），不把二进制塞给模型。
+- **Kettu peer**：工具面与 SSH peer 同构（exec、PTY 终端、文件走 `kettu-engine`），但连接经 Noise IK + X25519 设备钥匙，可走 Kettu 中继或直连；服务转发经 `core:forward` 到回环端口，内网服务免公网映射。
 - **Paseo peer**：`run_command` 本质是"开一个隐藏终端、发命令、用起止标记切出输出"（与现 `paseoExec`/`paseoExtractExecOutput` 同机制），因此**天然带 shell 语义但每次无状态**；其终端在 daemon 侧是真 PTY，`term_*` 与网页终端共用同一套会话上限（每 peer 4 会话的现有限制要计入：云端 Agent 的作业会话与用户手开的终端共享配额，设计上云端作业最多占 2 个）。文件工具有 cwd 锚点（peer 配置的 cwd/home）与乐观并发，`write_file` 冲突时返回 conflict 错误让模型重读再写。Windows peer（@company）的路径分隔符与 shell（cmd/PowerShell）差异由 peer 配置的 `sep` 与现有 exec 路径处理，工具层不另设抽象。
 - **不提供的工具**：`createAgent/runAgentTurn`（调在机 agent）、peer 管理（加/删客户端）、paseoTerm 配置修改、跨 peer 操作（一个 run 只绑一个 peer；多机协同走 §9 的批次层，而不是让模型在一个 run 里横跳）。
 
@@ -424,7 +426,7 @@ llm_settings(                          -- 单行（id='global'），对应 DBX �
 
 **结论：并存，按 peer 选后端；不互斥、不自动替代。**
 
-- peer 档案加 `agent_backend`：`'cloud'`（云端 Agent）/ `'local'`（现有在机派发：Paseo 的 `runAgentTurn`、SSH 的 `agentCmd`）/ `'exec'`（不接 agent 任务，只 /exec 与文件——即现在的"未配置 agentCmd"状态的正式名）。
+- peer 档案加 `agent_backend`：`'cloud'`（云端 Agent）/ `'local'`（现有在机派发：Paseo 的 `runAgentTurn`、SSH 的 `agentCmd`）/ `'exec'`（不接 agent 任务，只 /exec 与文件——即现在的"未配置 agentCmd"状态的正式名；Kettu 通道没有设备侧 Agent，只提供云端 exec/文件能力）。
 - 路由点不变（仍在消息解析出任务后、进 `/internal/dispatch` 前后分流）：`local` 走现有全套；`cloud` 建 run + 占位 tasks 行；`exec` 对 agent 指令回既有明确错误。批次里可以混（同批 @ 两个 peer，一个云端一个在机，各自 settle、同一条云端批次回复）——因为两边共用 tasks/settle/汇总，分流只在执行层。
 - **默认值**：新加的客户端（添加客户端弹窗）默认 `cloud`（这正是用户要的"给个链接/账密就能用"）；现有四个 peer 保持 `local` 不动，由用户逐个在 peer 编辑里切（@vps44 的在机 agent 尚在备活、@company 的在机通道被 AxonHub 余额卡住——切到 cloud 后端恰好绕开这两个局部问题，但切不切由用户逐个决定，不批量自动迁）。
 - 召唤链（agent 回复里 @ 另一个 peer）对 cloud run 同样适用：run 的最终答复作为消息回群时，沿用现有 hop≤3 的解析与派发，答复的 sender 记为该 peer（与在机任务一致），不给云端 run 特殊豁免。
@@ -435,12 +437,12 @@ llm_settings(                          -- 单行（id='global'），对应 DBX �
 
 ### 一期 MVP（最小闭环）
 
-范围：单 peer run；端点配置（增删改 + 拉模型 + 设默认，OpenAI 兼容单一协议）；工具 = `run_command` + `list_dir/read_file/write_file`（SSH 与 Paseo 两边都通）；**只做 ask 模式**（Exec/Write 逐个批准）；步进引擎 + 状态机 + 三闸（步数/时长/token）；批准卡（群聊消息 + 运行卡按钮）与批准 API；审计（agent_steps）与运行卡时间线；中止按钮；stale 清扫豁免。
+范围：单 peer run；端点配置（增删改 + 拉模型 + 设默认，OpenAI 兼容单一协议）；工具 = `run_command` + `list_dir/read_file/write_file`（Paseo、Kettu 与 SSH 都通）；**只做 ask 模式**（Exec/Write 逐个批准）；步进引擎 + 状态机 + 三闸（步数/时长/token）；批准卡（群聊消息 + 运行卡按钮）与批准 API；审计（agent_steps）与运行卡时间线；中止按钮；stale 清扫豁免。
 
 验收标准：
 
 1. 只给 SSH 账密新加一台机器（不装任何 agent），在群里给它一个多步任务（如"看磁盘占用、找出最大的日志文件、给我看它最后 20 行、把结论写进 ~/report.txt"），全程在批准卡上逐步批准，最终文件落盘且内容正确、批次普通回复正常；
-2. 同一任务对一台 Paseo peer（只给配对链接）复跑通过；
+2. 同一任务对一台 Paseo peer（只给配对链接）或 Kettu peer（只给配对链接）复跑通过；
 3. 拒绝某一步 → 模型不重试该命令、给出替代或收尾说明；
 4. run 中途人为让 DO 换代（发版或等逐出）→ run 自行恢复并跑完，步数不重复计；
 5. 批准 300s 不答 → 自动拒绝并留痕；run 总时长/步数触顶 → 强制总结收尾；

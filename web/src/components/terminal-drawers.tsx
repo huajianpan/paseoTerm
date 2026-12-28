@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, Bot, ChevronDown, Settings, Folder, FolderTree, Paperclip, X, Code } from "lucide-react";
-import { Block, Button, Flexbox, Input, Modal, Popover, Select, Text, type ContextMenuItem } from "@lobehub/ui";
+import { ArrowUp, Bot, ChevronDown, CornerLeftUp, Settings, Folder, FolderTree, Paperclip, X, Code } from "lucide-react";
+import { Block, Button, Flexbox, Input, Modal, Text, type ContextMenuItem } from "@lobehub/ui";
 import { Feedback } from "@/components/page-tools";
 import { MeshMarkdown } from "@/components/markdown";
 import type { Mesh } from "@/hooks/use-mesh";
@@ -11,7 +11,7 @@ import type { TermSession } from "@/hooks/use-terminals";
 import { useResource } from "@/hooks/use-resource";
 import { api, errorMessage } from "@/lib/api";
 import { saveBlob, uploadFile } from "@/lib/file-transfer";
-import { ConfirmAction } from "@/components/form-tools";
+import { ConfirmAction, HelpTip } from "@/components/form-tools";
 import { fsRequest, readStream, fileLimits, baseName, directoryKey, joinPath, parentPath, separator, type Directory, type FileLimits, type FileRead, type FileRef } from "@/lib/files";
 import { decodeBytes } from "@/lib/file-transfer";
 import { loadTerminalShortcuts, parseTerminalShortcuts } from "@/lib/terminal-shortcuts";
@@ -24,14 +24,110 @@ import { FileViewer, type FileTab } from "@/pages/files/file-viewer";
 const DRAWER_WIDTH_KEY = "paseoterm.terminal.drawerWidth";
 const TERMBOT_MODE_KEY = "paseoterm.termbot.mode";
 const TERMINAL_OUTPUT_LIMIT = 12000;
+const MAX_ATTACH_CHARS = 100000;
+const MAX_TOTAL_MESSAGES = 200;
 function historyLimit() { const v = loadTermBotConfig().historyLimit; return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 48; }
 export type TermBotConfig = { rounds: number; outputChars: number; historyLimit: number; attachChars: number };
 const TERMBOT_CONFIG_KEY = "paseoterm.termbot.config";
 export function loadTermBotConfig(): TermBotConfig {
-  const fallback = { rounds: 30, outputChars: 12000, historyLimit: 48, attachChars: 200000 };
-  try { return { ...fallback, ...JSON.parse(localStorage.getItem(TERMBOT_CONFIG_KEY) || "{}") }; } catch { return fallback; }
+  const fallback = { rounds: 30, outputChars: 12000, historyLimit: 48, attachChars: MAX_ATTACH_CHARS };
+  try {
+    const merged = { ...fallback, ...JSON.parse(localStorage.getItem(TERMBOT_CONFIG_KEY) || "{}") };
+    return {
+      rounds: Math.max(1, Math.floor(Number(merged.rounds) || fallback.rounds)),
+      outputChars: Math.max(1000, Math.floor(Number(merged.outputChars) || fallback.outputChars)),
+      historyLimit: Math.max(1, Math.min(MAX_TOTAL_MESSAGES, Math.floor(Number(merged.historyLimit) || fallback.historyLimit))),
+      attachChars: Math.max(1000, Math.min(MAX_ATTACH_CHARS, Math.floor(Number(merged.attachChars) || fallback.attachChars))),
+    };
+  } catch { return fallback; }
 }
 const CHAT_HISTORY_CHAR_LIMIT = 145000;
+
+const SAFE_AUTO_READ_VERBS = new Set([
+  "ls", "cat", "pwd", "echo", "whoami", "hostname", "date", "ps", "df", "du",
+  "free", "uptime", "head", "tail", "grep", "wc", "which", "id", "uname", "stat", "file", "find",
+]);
+const UNSAFE_FIND_FLAGS = new Set([
+  "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fls", "-fprint", "-fprintf", "-fprint0",
+]);
+
+export function isSafeAutoReadCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  if (/[;|&`><\n\r\0$(){}\\]/.test(trimmed)) return false;
+  if (trimmed.includes("$(") || trimmed.includes("${") || trimmed.includes(">>") || trimmed.includes("<<") || trimmed.includes("||") || trimmed.includes("&&")) return false;
+  if (((trimmed.match(/'/g)?.length ?? 0) % 2 !== 0) || ((trimmed.match(/"/g)?.length ?? 0) % 2 !== 0)) return false;
+  const tokens = trimmed.match(/'[^']*'|"[^"]*"|\S+/g);
+  if (!tokens?.length) return false;
+  const verb = tokens[0];
+  if (!SAFE_AUTO_READ_VERBS.has(verb)) return false;
+  if (verb === "find") {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const token = tokens[i].replace(/^['"]|['"]$/g, "");
+      const flag = token.split("=")[0];
+      if (UNSAFE_FIND_FLAGS.has(flag)) return false;
+    }
+  }
+  return true;
+}
+
+const REF_BADGE_ENTRIES: [string, "dir" | "file" | "attachment" | "snippet"][] = [
+  ["pièce jointe", "attachment"],
+  ["directory", "dir"],
+  ["attachment", "attachment"],
+  ["フォルダー", "dir"],
+  ["スニペット", "snippet"],
+  ["фрагмент", "snippet"],
+  ["вложение", "attachment"],
+  ["fichiers", "file"],
+  ["fichier", "file"],
+  ["dateien", "file"],
+  ["extrait", "snippet"],
+  ["dossier", "dir"],
+  ["snippet", "snippet"],
+  ["файлы", "file"],
+  ["файл", "file"],
+  ["папка", "dir"],
+  ["ordner", "dir"],
+  ["anhang", "attachment"],
+  ["folder", "dir"],
+  ["datei", "file"],
+  ["files", "file"],
+  ["file", "file"],
+  ["dir", "dir"],
+  ["ファイル", "file"],
+  ["스니펫", "snippet"],
+  ["폴더", "dir"],
+  ["파일", "file"],
+  ["첨부", "attachment"],
+  ["添付", "attachment"],
+  ["目录", "dir"],
+  ["目錄", "dir"],
+  ["文件", "file"],
+  ["檔案", "file"],
+  ["附件", "attachment"],
+  ["片段", "snippet"],
+];
+
+function parseRefBadge(line: string, t: (key: string) => string): { kind: "dir" | "file" | "attachment" | "snippet"; label: string } | null {
+  if (!line.startsWith("[") || !line.endsWith("]")) return null;
+  const inner = line.slice(1, -1);
+  const lower = inner.toLowerCase();
+  const dynamicEntries: [string, "dir" | "file" | "attachment" | "snippet"][] = [
+    [t("目录").toLowerCase(), "dir"],
+    [t("文件").toLowerCase(), "file"],
+    [t("附件").toLowerCase(), "attachment"],
+    [t("片段").toLowerCase(), "snippet"],
+    ...REF_BADGE_ENTRIES,
+  ];
+  for (const [prefix, kind] of dynamicEntries) {
+    if (prefix && lower.startsWith(`${prefix} `)) {
+      const label = inner.slice(prefix.length + 1).trim();
+      if (label) return { kind, label };
+    }
+  }
+  return null;
+}
 
 type DrawerSide = "left" | "right";
 type TermBotMode = "plan" | "ask" | "auto" | "bypass";
@@ -61,29 +157,50 @@ function boundedChatHistory(messages: ChatMessage[]) {
     if (message.role === "user" || !groups.length) groups.push([]);
     groups[groups.length - 1].push(message);
   }
+  while (groups.length && groups[0][0]?.role !== "user") groups.shift();
+  if (!groups.length) return [];
+
+  const maxTurns = historyLimit();
   const kept: ChatMessage[][] = [];
   let size = 0;
-  for (let index = groups.length - 1; index >= 0 && kept.length < historyLimit();) {
+  let count = 0;
+  for (let index = groups.length - 1; index >= 0 && kept.length < maxTurns; index -= 1) {
     const group = groups[index];
     const groupSize = group.reduce((total, message) => total + chatMessageSize(message), 0);
-    if (size + groupSize > CHAT_HISTORY_CHAR_LIMIT) break;
+    if (kept.length > 0 && (size + groupSize > CHAT_HISTORY_CHAR_LIMIT || count + group.length > MAX_TOTAL_MESSAGES)) break;
     kept.unshift(group);
     size += groupSize;
-    index -= 1;
+    count += group.length;
   }
-  return kept.flat();
+  let flat = kept.flat();
+  if (flat.length > MAX_TOTAL_MESSAGES) {
+    const firstUser = flat[0];
+    let tail = flat.slice(-(MAX_TOTAL_MESSAGES - 1));
+    while (tail.length && tail[0].role === "tool") tail = tail.slice(1);
+    flat = [firstUser, ...tail];
+  }
+  const totalSize = flat.reduce((total, message) => total + chatMessageSize(message), 0);
+  if (totalSize > CHAT_HISTORY_CHAR_LIMIT) {
+    const budgetPerMsg = Math.max(2000, Math.floor(CHAT_HISTORY_CHAR_LIMIT / Math.max(1, flat.length)));
+    flat = flat.map((message) => {
+      if (!message.content || message.content.length <= budgetPerMsg) return message;
+      return { ...message, content: `${message.content.slice(0, budgetPerMsg)}\n…` };
+    });
+  }
+  return flat;
 }
 
-export function TermBotTranscriptContent({ messages, cards, busy = false, readOnly = false, sessionEnded = false, emptyText, onSettle, onChooseOption, onQuote, onDelete }: {
+export function TermBotTranscriptContent({ messages, cards, busy = false, readOnly = false, emptyText, onSettle, onChooseOption }: {
   messages: ChatMessage[]; cards: ToolCard[]; busy?: boolean; readOnly?: boolean; sessionEnded?: boolean;
-  emptyText?: string; onSettle?: (card: ToolCard, accepted: boolean) => void; onChooseOption?: (label: string) => void; onQuote?: (text: string) => void; onDelete?: (index: number) => void;
+  emptyText?: string; onSettle?: (card: ToolCard, accepted: boolean) => void; onChooseOption?: (label: string) => void;
 }) {
   const { t } = useTranslation();
   return <>
-    {!messages.length && <div className="mesh-termbot-empty"><Bot size={28} style={{ opacity: 0.5 }} /><div>{emptyText || t("可以询问当前终端的可见输出；切换代理模式后，AI 才能提议输入命令。")}</div></div>}
+    {!messages.length && <div className="mesh-termbot-empty"><Bot size={28} style={{ opacity: 0.5 }} /><div>{emptyText || t("输入问题以分析当前终端")}</div></div>}
     {messages.map((message, index) => {
       if (message.role === "tool") return null;
       if (message.role === "assistant" && message.tool_calls?.length) {
+        const hasLaterUser = messages.slice(index + 1).some((item) => item.role === "user");
         return <div className="mesh-termbot-tool-list" key={`tools-${index}`}>
           {message.content && <div className="mesh-termbot-message mesh-termbot-message-assistant"><MeshMarkdown text={message.content} fontSize={13} /></div>}
           {message.tool_calls.map((call) => {
@@ -102,7 +219,7 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
                   <Flexbox gap={6}>
                     {parsed.question && <Text strong fontSize={12.5}>{parsed.question}</Text>}
                     {(parsed.options || []).map((option) => (
-                      <button key={option.label} type="button" className="mesh-termbot-option" disabled={readOnly || !onChooseOption}
+                      <button key={option.label} type="button" className="mesh-termbot-option" disabled={readOnly || busy || hasLaterUser || !onChooseOption}
                         onClick={() => onChooseOption?.(option.label)}>
                         <span>{option.label}</span>
                         {option.description && <small>{option.description}</small>}
@@ -141,13 +258,21 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
         <div key={`message-${index}`} className={`mesh-termbot-message mesh-termbot-message-${message.role}`}>
           {message.role === "assistant" ? <MeshMarkdown text={message.content} fontSize={13} /> : (() => {
             const lines = message.content.split("\n");
-            const refs = lines.filter((line) => /^\[(目录|文件|附件|片段) /.test(line));
-            const rest = lines.filter((line) => !/^\[(目录|文件|附件|片段) /.test(line)).join("\n").trim();
+            const refs: { kind: "dir" | "file" | "attachment" | "snippet"; label: string }[] = [];
+            const restLines: string[] = [];
+            for (const line of lines) {
+              const badge = parseRefBadge(line, t);
+              if (badge) refs.push(badge);
+              else restLines.push(line);
+            }
+            const rest = restLines.join("\n").trim();
             return <div>
-              {refs.length > 0 && <div className="mesh-termbot-refs">{refs.map((line, i) => {
-                const m = line.match(/^\[(目录|文件|附件|片段) (.+)\]$/);
-                return <span key={i} className="mesh-termbot-ref" title={m?.[2] || line}>{m?.[1] === "目录" ? <Folder size={12} /> : m?.[1] === "片段" ? <Code size={12} /> : <Paperclip size={12} />}{m?.[2] || line}</span>;
-              })}</div>}
+              {refs.length > 0 && <div className="mesh-termbot-refs">{refs.map((item, i) => (
+                <span key={i} className="mesh-termbot-ref" title={item.label}>
+                  {item.kind === "dir" ? <Folder size={12} /> : item.kind === "snippet" ? <Code size={12} /> : <Paperclip size={12} />}
+                  {item.label}
+                </span>
+              ))}</div>}
               {rest && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{rest}</div>}
             </div>;
           })()}
@@ -158,46 +283,91 @@ export function TermBotTranscriptContent({ messages, cards, busy = false, readOn
   </>;
 }
 
-function TerminalDrawerFrame({ side, title, subtitle, sessionId, onClose, onEscape, children, inline }: {
-  side: DrawerSide; title: string; subtitle?: ReactNode; sessionId: string; onClose: () => void; onEscape?: () => void; children: ReactNode; inline?: boolean;
+function TerminalDrawerFrame({ side, title, titleExtra, subtitle, sessionId, onClose, onEscape, children, inline, open = true, otherDrawerOpen = false }: {
+  side: DrawerSide; title: string; titleExtra?: ReactNode; subtitle?: ReactNode; sessionId: string; onClose: () => void; onEscape?: () => void; children: ReactNode; inline?: boolean; open?: boolean; otherDrawerOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const [width, setWidth] = useState(savedDrawerWidth);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const panel = useRef<HTMLElement>(null);
   const escape = useRef(onEscape || onClose);
   escape.current = onEscape || onClose;
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    const updateSize = () => {
+      const paneWidth = panel.current?.closest(".mesh-terminal-pane")?.clientWidth;
+      setViewportWidth(paneWidth && paneWidth > 0 ? paneWidth : window.innerWidth);
+    };
+    updateSize();
+    const pane = panel.current?.closest(".mesh-terminal-pane");
+    const observer = pane ? new ResizeObserver(updateSize) : null;
+    if (pane && observer) observer.observe(pane);
+    window.addEventListener("resize", updateSize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateSize);
+    };
+  }, [inline, open]);
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (inline || !open) return;
     requestAnimationFrame(() => panel.current?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const target = (event.target instanceof Element ? event.target : document.activeElement instanceof Element ? document.activeElement : null);
+      if (target) {
+        if (target.closest(".mesh-terminal-host")) return;
+        const dialog = target.closest('[role="dialog"], [aria-modal="true"], .lobe-modal, .ant-modal');
+        if (dialog && dialog !== panel.current) return;
+      }
       event.preventDefault();
       event.stopPropagation();
       escape.current();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [inline, open]);
+
+  const inlineDesktop = !!inline && window.innerWidth >= 1024;
+  const maxInlineWidth = inlineDesktop
+    ? Math.max(260, Math.floor((viewportWidth - 360) / (otherDrawerOpen ? 2 : 1)))
+    : window.innerWidth;
+  const effectiveWidth = inlineDesktop ? Math.min(width, maxInlineWidth) : clampDrawerWidth(width);
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = event.clientX;
-    const startWidth = width;
+    const startWidth = effectiveWidth;
     const move = (moveEvent: PointerEvent) => {
       const delta = moveEvent.clientX - startX;
-      const next = clampDrawerWidth(startWidth + (side === "left" ? delta : -delta));
+      const raw = startWidth + (side === "left" ? delta : -delta);
+      const next = inlineDesktop ? Math.max(260, Math.min(maxInlineWidth, Math.round(raw))) : clampDrawerWidth(raw);
       setWidth(next);
     };
     const finish = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
+      cleanup();
       setWidth((current) => {
         try { localStorage.setItem(DRAWER_WIDTH_KEY, String(current)); } catch {}
         return current;
       });
     };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
   }
 
   function close() {
@@ -207,10 +377,13 @@ function TerminalDrawerFrame({ side, title, subtitle, sessionId, onClose, onEsca
 
   return (
     <div className={`mesh-terminal-drawer-backdrop${inline ? " mesh-terminal-drawer-inline" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <aside ref={panel} className={`mesh-terminal-drawer mesh-terminal-drawer-${side}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} style={{ width }}>
+      <aside ref={panel} className={`mesh-terminal-drawer mesh-terminal-drawer-${side}`} role="dialog" aria-modal={!inline} aria-label={title} tabIndex={-1} style={{ width: effectiveWidth, minWidth: inlineDesktop ? Math.min(350, maxInlineWidth) : undefined }}>
         <div className="mesh-terminal-drawer-header">
           <Flexbox gap={3} style={{ minWidth: 0, flex: 1 }}>
-            <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{title}</Text>
+            <Flexbox horizontal align="center" gap={6} style={{ minWidth: 0 }}>
+              <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{title}</Text>
+              {titleExtra}
+            </Flexbox>
             {subtitle && <div style={{ minWidth: 0 }}>{subtitle}</div>}
           </Flexbox>
           <Button htmlType="button" variant="ghost" size="small" aria-label={t("关闭")} title={t("关闭")} onClick={close} icon={<X size={17} />} />
@@ -222,7 +395,7 @@ function TerminalDrawerFrame({ side, title, subtitle, sessionId, onClose, onEsca
   );
 }
 
-export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInput, onOpenTerminalHere, onAskBot }: { mesh: Mesh; peer?: Peer; session: TermSession; onClose: () => void; inline?: boolean; onInput?: (sid: string, data: string) => void; onOpenTerminalHere?: (peerId: string, cwd: string) => void; onAskBot?: (path: string, kind: string) => void }) {
+export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, open = true, otherDrawerOpen = false, onInput, onOpenTerminalHere, onAskBot }: { mesh: Mesh; peer?: Peer; session: TermSession; onClose: () => void; inline?: boolean; open?: boolean; otherDrawerOpen?: boolean; onInput?: (sid: string, data: string) => void; onOpenTerminalHere?: (peerId: string, cwd: string) => void; onAskBot?: (path: string, kind: string) => void }) {
   const { t } = useTranslation();
   const directories = useDirectories(mesh);
   const [root, setRoot] = useState("");
@@ -231,16 +404,20 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<FileTab>();
   const [error, setError] = useState("");
+  const [uploadStatus, setUploadStatus] = useState("");
   const [prompt, setPrompt] = useState<{ kind: "new-file" | "new-dir" | "rename"; dir: string; path?: string; value: string }>();
   const [deleting, setDeleting] = useState<string>();
   const uploadPicker = useRef<HTMLInputElement>(null);
   const uploadDir = useRef("");
+  const peerRef = useRef(peer);
+  peerRef.current = peer;
   const settings = useResource<{ settings: Record<string, number> }>("/api/llm/settings");
   const limits: FileLimits = fileLimits(settings.data?.settings);
 
   useEffect(() => {
     let cancelled = false;
     setError("");
+    const currentPeerObj = peerRef.current;
     if (session.cwd) {
       setRoot(session.cwd);
       setCwd(session.cwd);
@@ -249,10 +426,10 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
       void directories.load(session.peerId, session.cwd).catch((failure) => {
         if (!cancelled) setError(errorMessage(failure));
       }).finally(() => { if (!cancelled) setLoading(false); });
-    } else if (peer) {
+    } else if (currentPeerObj) {
       setFallback(true);
       setLoading(true);
-      void directories.home(peer).then((home) => {
+      void directories.home(currentPeerObj).then((home) => {
         if (cancelled) return;
         setRoot(home);
         setCwd(home);
@@ -261,10 +438,13 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
         .finally(() => { if (!cancelled) setLoading(false); });
     }
     return () => { cancelled = true; };
-  }, [directories.home, directories.load, peer, session.cwd, session.peerId]);
+  }, [directories.home, directories.load, peer?.fsHome, session.cwd, session.peerId]);
 
   const currentPeer = peer;
   const currentSeparator = separator(currentPeer, cwd);
+  const isWindows = currentSeparator === "\\" || /powershell|cmd\.exe/i.test(currentPeer?.termCfg?.shellCmd || "");
+  const upPath = root ? parentPath(root, currentSeparator) : "";
+  const canGoUp = !!upPath && upPath !== root;
   const subtitle = (
     <Text type="secondary" fontSize={12} style={{ wordBreak: "break-all" }}>
       {peer ? `@${peer.atName}` : session.peerId}{" · "}
@@ -273,15 +453,15 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
     </Text>
   );
 
-  const quote = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`;
+  const quote = (path: string) => isWindows ? `"${path.replace(/"/g, '\\"')}"` : `'${path.replace(/'/g, `'\\''`)}'`;
   const refreshDir = (dir: string) => { void directories.load(session.peerId, dir, true).catch((failure) => setError(errorMessage(failure))); };
   function treeMenu(path: string, kind: string): ContextMenuItem[] {
     const isDir = kind === "directory";
     const dir = isDir ? path : parentPath(path, currentSeparator);
     const items: ContextMenuItem[] = [];
-    if (isDir) items.push({ key: "cd", label: t("cd 到此目录"), onClick: () => { onInput?.(session.sid, `cd ${quote(path)}\r`); setRoot(path); setCwd(path); refreshDir(path); } });
+    if (isDir) items.push({ key: "cd", label: t("cd 到此目录"), onClick: () => { onInput?.(session.sid, `${isWindows ? "cd /d" : "cd"} ${quote(path)}\r`); setRoot(path); setCwd(path); refreshDir(path); } });
     items.push({ key: "paste-path", label: t("粘贴路径到终端"), onClick: () => onInput?.(session.sid, quote(path)) });
-    if (isDir) items.push({ key: "ls", label: t("ls 查看"), onClick: () => onInput?.(session.sid, `ls -la ${quote(path)}\r`) });
+    if (isDir) items.push({ key: "ls", label: isWindows ? t("dir 查看") : t("ls 查看"), onClick: () => onInput?.(session.sid, `${isWindows ? "dir" : "ls -la"} ${quote(path)}\r`) });
     if (isDir) items.push({ key: "term-here", label: t("在此打开新终端"), onClick: () => onOpenTerminalHere?.(session.peerId, path) });
     items.push({ type: "divider" });
     if (!isDir) items.push({ key: "preview", label: t("预览/编辑"), onClick: () => setTab({ id: `termbot-file-${crypto.randomUUID()}`, file: { peerId: session.peerId, path, name: baseName(path, currentSeparator), kind } as FileRef }) });
@@ -291,7 +471,7 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
     items.push({ key: "new-file", label: t("新建文件"), onClick: () => setPrompt({ kind: "new-file", dir, value: "" }) });
     items.push({ key: "new-dir", label: t("新建文件夹"), onClick: () => setPrompt({ kind: "new-dir", dir, value: "" }) });
     items.push({ key: "upload", label: t("上传到此目录"), onClick: () => { uploadDir.current = dir; uploadPicker.current?.click(); } });
-    items.push({ key: "rename", label: t("重命名"), onClick: () => setPrompt({ kind: "rename", dir, path, value: baseName(path, currentSeparator) }) });
+    items.push({ key: "rename", label: t("重命名"), onClick: () => setPrompt({ kind: "rename", dir: parentPath(path, currentSeparator), path, value: baseName(path, currentSeparator) }) });
     items.push({ key: "delete", label: t("删除"), danger: true, onClick: () => setDeleting(path) });
     items.push({ type: "divider" });
     items.push({ key: "ask-bot", label: t("让 termBot 分析"), onClick: () => onAskBot?.(path, kind) });
@@ -300,8 +480,15 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
   async function submitPrompt() {
     if (!prompt || !prompt.value.trim()) return;
     try {
-      if (prompt.kind === "rename" && prompt.path) await fsRequest(mesh, session.peerId, "rename", { path: prompt.path, name: prompt.value.trim() });
-      else await fsRequest(mesh, session.peerId, "create", { parentPath: prompt.dir, name: prompt.value.trim(), kind: prompt.kind === "new-dir" ? "directory" : "file" });
+      const nextName = prompt.value.trim();
+      if (prompt.kind === "rename" && prompt.path) {
+        await fsRequest(mesh, session.peerId, "rename", { path: prompt.path, name: nextName });
+        const renamedPath = joinPath(prompt.dir, nextName, currentSeparator);
+        if (cwd === prompt.path) setCwd(renamedPath);
+        if (root === prompt.path) setRoot(renamedPath);
+      } else {
+        await fsRequest(mesh, session.peerId, "create", { parentPath: prompt.dir, name: nextName, kind: prompt.kind === "new-dir" ? "directory" : "file" });
+      }
       refreshDir(prompt.dir);
       setPrompt(undefined);
     } catch (failure) { setError(errorMessage(failure)); }
@@ -315,31 +502,70 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
   }
 
   return (
-    <TerminalDrawerFrame side="left" title={t("目录文件")} subtitle={subtitle} sessionId={session.sid} onClose={onClose} inline={inline}>
-      <Feedback inline error={error} />
+    <TerminalDrawerFrame side="left" title={t("目录文件")} subtitle={subtitle} sessionId={session.sid} onClose={onClose} inline={inline} open={open} otherDrawerOpen={otherDrawerOpen}>
+      <Feedback inline error={error} message={uploadStatus || undefined} />
       {currentPeer && root ? (
-        <div className="mesh-terminal-file-tree">
-          <FileTree hideRoot
-            roots={[{ peer: currentPeer, paths: [root] }]}
-            cache={directories.cache}
-            selected={{ peerId: session.peerId, path: cwd }}
-            load={directories.load}
-            onOpen={(_peerId, path) => { setCwd(path); void directories.load(session.peerId, path).catch((failure) => setError(errorMessage(failure))); }}
-            menuFor={(_peer, path, meta) => treeMenu(path, meta.kind)}
-            onOpenEntry={(peerId, path, kind) => {
-              const parent = parentPath(path, currentSeparator);
-              const entry = directories.cache[directoryKey(peerId, parent)]?.entries.find((item) => joinPath(parent, item.name, currentSeparator) === path);
-              setTab({ id: `termbot-file-${crypto.randomUUID()}`, file: { ...(entry || {}), peerId, path, name: entry?.name || baseName(path, currentSeparator), kind } as FileRef });
-            }}
-          />
-        </div>
+        <>
+          {canGoUp && (
+            <Flexbox horizontal align="center" gap={6}>
+              <Button
+                htmlType="button"
+                size="small"
+                variant="outline"
+                icon={<CornerLeftUp size={14} />}
+                title={upPath}
+                onClick={() => {
+                  setRoot(upPath);
+                  setCwd(upPath);
+                  setFallback(false);
+                  refreshDir(upPath);
+                }}
+              >
+                {t("上级目录")} (..)
+              </Button>
+            </Flexbox>
+          )}
+          <div className="mesh-terminal-file-tree">
+            <FileTree hideRoot
+              roots={[{ peer: currentPeer, paths: [root] }]}
+              cache={directories.cache}
+              selected={{ peerId: session.peerId, path: cwd }}
+              load={directories.load}
+              onOpen={(_peerId, path) => { setCwd(path); void directories.load(session.peerId, path).catch((failure) => setError(errorMessage(failure))); }}
+              menuFor={(_peer, path, meta) => treeMenu(path, meta.kind)}
+              onOpenEntry={(peerId, path, kind) => {
+                const parent = parentPath(path, currentSeparator);
+                const entry = directories.cache[directoryKey(peerId, parent)]?.entries.find((item) => joinPath(parent, item.name, currentSeparator) === path);
+                setTab({ id: `termbot-file-${crypto.randomUUID()}`, file: { ...(entry || {}), peerId, path, name: entry?.name || baseName(path, currentSeparator), kind } as FileRef });
+              }}
+            />
+          </div>
+        </>
       ) : !loading && <Text type="secondary" fontSize={13}>{t("当前设备没有可用的主目录。")}</Text>}
       <input ref={uploadPicker} hidden type="file" multiple onChange={(event) => {
         const files = [...(event.target.files ?? [])]; event.target.value = "";
+        if (!files.length) return;
+        const targetDir = uploadDir.current;
         void (async () => {
-          for (const file of files) await uploadFile(mesh, file, [session.peerId], { destination: { dir: uploadDir.current } });
-          refreshDir(uploadDir.current);
-        })().catch((failure) => setError(errorMessage(failure)));
+          setError("");
+          for (const file of files) {
+            setUploadStatus(t("正在上传 {{name}}…", { name: file.name }));
+            const res = await uploadFile(mesh, file, [session.peerId], {
+              destination: { destDirs: { [session.peerId]: targetDir } },
+              progress: (sent) => {
+                const percent = file.size ? Math.floor((sent / file.size) * 100) : 100;
+                setUploadStatus(t("正在上传 {{name}}（{{percent}}%）…", { name: file.name, percent }));
+              },
+            });
+            const result = res[session.peerId];
+            if (result?.status !== "done") throw new Error(result?.error || t("上传未完成"));
+          }
+          setUploadStatus("");
+          refreshDir(targetDir);
+        })().catch((failure) => {
+          setUploadStatus("");
+          setError(errorMessage(failure));
+        });
       }} />
       {prompt && (
         <Modal open onCancel={() => setPrompt(undefined)} title={prompt.kind === "rename" ? t("重命名") : prompt.kind === "new-dir" ? t("新建文件夹") : t("新建文件")}
@@ -374,21 +600,30 @@ export function TerminalFileDrawer({ mesh, peer, session, onClose, inline, onInp
   );
 }
 
-export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inline }: {
-  mesh?: Mesh; peer?: Peer; session: TermSession; onInput: (sid: string, data: string) => void; onClose: () => void; inline?: boolean;
+type BotMenu = "none" | "mode" | "provider" | "config" | "attach" | "snippet";
+
+const TERMBOT_MODES: { value: TermBotMode; label: string; desc: string; danger?: boolean }[] = [
+  { value: "plan", label: "规划", desc: "仅分析与回答，不执行命令或写入" },
+  { value: "ask", label: "询问", desc: "所有命令与写入操作均需确认" },
+  { value: "auto", label: "自动", desc: "安全只读命令自动执行，写入操作需确认" },
+  { value: "bypass", label: "全权", desc: "直接执行所有命令与工具，无需确认", danger: true },
+];
+
+export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inline, open = true, otherDrawerOpen = false }: {
+  mesh?: Mesh; peer?: Peer; session: TermSession; onInput: (sid: string, data: string) => void; onClose: () => void; inline?: boolean; open?: boolean; otherDrawerOpen?: boolean;
 }) {
   const directories = useDirectories(mesh as Mesh);
   const [treeOpen, setTreeOpen] = useState(false);
   const [treeRoot, setTreeRoot] = useState("");
-  const [attachOpen, setAttachOpen] = useState(false);
-  const [providerOpen, setProviderOpen] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
+  const [activeMenu, setActiveMenu] = useState<BotMenu>("none");
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [bypassConfirmOpen, setBypassConfirmOpen] = useState(false);
   const [botConfig, setBotConfig] = useState<TermBotConfig>(() => loadTermBotConfig());
   const [providerQuery, setProviderQuery] = useState("");
   const { t } = useTranslation();
   const key = termBotStorageKey(session.peerId, session.sid);
   const [stored] = useState(() => loadTermBotState(key));
-  const [messages, setMessages] = useState<ChatMessage[]>(stored.messages);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => boundedChatHistory(stored.messages));
   const [cards, setCards] = useState<ToolCard[]>(stored.cards);
   const messagesRef = useRef(messages);
   const cardsRef = useRef(cards);
@@ -398,6 +633,9 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
   const saveVersion = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
+  const runAbortRef = useRef<AbortController | null>(null);
+  const runEpochRef = useRef(0);
+  const composerRef = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState(false);
   const pendingCalls = useRef(new Set(stored.cards.filter((card) => card.status === "waiting").map((card) => card.id)));
   const busyRef = useRef(false);
@@ -410,9 +648,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
   });
   const endpoints = useResource<{ endpoints: { id: string; name: string; defaultModel?: string; models?: { name: string }[]; isDefault?: boolean }[] }>("/api/llm/endpoints");
   const [provider, setProvider] = useState(() => { try { return localStorage.getItem("paseoterm.termbot.provider") || ""; } catch { return ""; } });
-  const [quote, setQuote] = useState("");
   const [snippets, setSnippets] = useState<{ id: string; title: string }[]>([]);
-  const [snippetOpen, setSnippetOpen] = useState(false);
   const [attachments, setAttachments] = useState<{ kind: "file" | "dir" | "upload"; label: string; path?: string; content?: string }[]>([]);
   const uploadRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState("");
@@ -424,13 +660,36 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     };
     window.addEventListener("mesh-termbot-ask", onAsk);
     return () => window.removeEventListener("mesh-termbot-ask", onAsk);
-  }, [t]);
+  }, []);
   const [error, setError] = useState("");
   const [lastFailed, setLastFailed] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
-  useEffect(() => { const el = scroll.current; if (el) el.scrollTop = el.scrollHeight; }, [messages, cards, busy]);
   messagesRef.current = messages;
   cardsRef.current = cards;
+
+  useEffect(() => {
+    if (activeMenu === "none") return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && composerRef.current?.contains(event.target)) return;
+      setActiveMenu("none");
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveMenu("none");
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [activeMenu]);
+
+  useEffect(() => {
+    if (!open) setActiveMenu("none");
+  }, [open]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -441,7 +700,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
         if (record) {
           recordId.current = record.id;
           const restoredMessages = boundedChatHistory(Array.isArray(record.messages) ? record.messages : []);
-          const restoredCards = Array.isArray(record.cards) ? record.cards.slice(-historyLimit()) : [];
+          const restoredCards = Array.isArray(record.cards) ? record.cards.slice(-MAX_TOTAL_MESSAGES) : [];
           messagesRef.current = restoredMessages;
           cardsRef.current = restoredCards;
           setMessages(restoredMessages);
@@ -504,6 +763,9 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
   }, [cards, loaded, messages, session.cwd]);
 
   useEffect(() => () => {
+    runEpochRef.current += 1;
+    runAbortRef.current?.abort();
+    runAbortRef.current = null;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
     if (loadedRef.current) queueSave();
@@ -519,14 +781,50 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
   }
 
   function persistCards(next: ToolCard[]) {
-    const bounded = next.slice(-historyLimit());
+    const bounded = next.slice(-MAX_TOTAL_MESSAGES);
     cardsRef.current = bounded;
     setCards(bounded);
     dirty.current = true;
     saveVersion.current += 1;
   }
 
-  useEffect(() => { scroll.current?.scrollTo({ top: scroll.current.scrollHeight }); }, [messages, cards, busy]);
+  useEffect(() => {
+    const el = scroll.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, cards, busy]);
+
+  function applyMode(next: TermBotMode) {
+    setMode(next);
+    setActiveMenu("none");
+    try { localStorage.setItem(TERMBOT_MODE_KEY, next); } catch {}
+  }
+
+  async function resetSession() {
+    runEpochRef.current += 1;
+    runAbortRef.current?.abort();
+    runAbortRef.current = null;
+    busyRef.current = false;
+    setBusy(false);
+    pendingCalls.current.clear();
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    persistCards([]);
+    persistMessages([]);
+    dirty.current = false;
+    setAttachments([]);
+    setDraft("");
+    setError("");
+    setLastFailed(false);
+    try { localStorage.removeItem(key); } catch {}
+    await saveChain.current.catch(() => {});
+    const existingId = recordId.current;
+    recordId.current = "";
+    if (existingId) {
+      await api(`/api/termbot/sessions/${encodeURIComponent(existingId)}`, "DELETE");
+    }
+  }
 
   function assistantMessage(content: string, calls?: ToolCall[]): ChatMessage {
     return {
@@ -557,6 +855,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
   }
 
   function executeInput(call: ToolCall, command: string, accepted: boolean) {
+    const epoch = runEpochRef.current;
     if (!accepted) {
       commitCard({ id: call.id, name: call.name, command, status: "skipped", detail: t("已跳过，未输入终端") });
       recordToolResult(call, "用户跳过了这条命令，没有向终端发送输入。");
@@ -568,6 +867,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
       const outputReady = waitForTerminalOutput(session.sid);
       onInput(session.sid, `${command}\r`);
       void outputReady.then(() => {
+        if (runEpochRef.current !== epoch) return;
         commitCard({ id: call.id, name: call.name, command, status: "done", detail: t("已输入当前终端") });
         recordToolResult(call, "命令已通过当前终端输入通道发送。");
         pendingCalls.current.delete(call.id);
@@ -707,6 +1007,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     throw new Error(t("不支持的工具"));
   }
   async function settleDeviceTool(call: ToolCall, accepted: boolean) {
+    const epoch = runEpochRef.current;
     if (!accepted) {
       commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "skipped", detail: t("已跳过，未执行") });
       recordToolResult(call, "用户跳过了这项操作，没有执行。");
@@ -714,9 +1015,11 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
       commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "sending", detail: t("正在执行…") });
       try {
         const result = await executeDeviceTool(call);
+        if (runEpochRef.current !== epoch) return;
         commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "done", detail: t("已完成") });
         recordToolResult(call, result);
       } catch (failure) {
+        if (runEpochRef.current !== epoch) return;
         const message = errorMessage(failure);
         commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "error", detail: message });
         recordToolResult(call, `操作失败：${message}`);
@@ -728,6 +1031,10 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
 
   async function runConversation(initialMessages: ChatMessage[]) {
     if (busyRef.current || pendingCalls.current.size) return;
+    const epoch = ++runEpochRef.current;
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -735,33 +1042,47 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
     let currentMessages = initialMessages;
     try {
       // Auto-compaction aligned with cloud agent: summarize oldest half
-      // before hard truncation drops it.
+      // at a role === "user" boundary before hard truncation drops it.
       const totalChars = currentMessages.reduce((sum, m) => sum + chatMessageSize(m), 0);
       if (currentMessages.length > historyLimit() || totalChars > 120000) {
-        const cut = Math.floor(currentMessages.length / 2);
-        const old = currentMessages.slice(0, cut);
-        const [endpointId, model] = provider.split("\u0000");
-        const summaryRes = await api<TermBotResponse>("/api/termbot/chat", "POST", {
-          mode: "plan",
-          messages: [{ role: "user", content: "请把以下终端助手对话压缩成交接摘要，保留关键命令、结论、路径和未完成事项，不要调用工具：\n" + old.map((m) => `${m.role}: ${m.content || ""}`).join("\n").slice(0, 60000) }],
-          ...(endpointId ? { endpointId, model: model || undefined } : {}),
-        }).catch(() => null);
-        const summary = summaryRes?.message?.content?.trim();
-        if (summary) {
-          currentMessages = persistMessages([
-            { role: "user", content: "[上下文已压缩] 以下是此前对话的交接摘要：" },
-            { role: "assistant", content: summary },
-            ...currentMessages.slice(cut),
-          ]);
+        const mid = Math.floor(currentMessages.length / 2);
+        let cut = -1;
+        for (let i = mid; i < currentMessages.length; i += 1) {
+          if (currentMessages[i].role === "user") { cut = i; break; }
+        }
+        if (cut <= 0) {
+          for (let i = mid - 1; i > 0; i -= 1) {
+            if (currentMessages[i].role === "user") { cut = i; break; }
+          }
+        }
+        if (cut > 0) {
+          const old = currentMessages.slice(0, cut);
+          const [endpointId, model] = provider.split("\u0000");
+          const summaryRes = await api<TermBotResponse>("/api/termbot/chat", "POST", {
+            mode: "plan",
+            messages: [{ role: "user", content: "请把以下终端助手对话压缩成交接摘要，保留关键命令、结论、路径和未完成事项，不要调用工具：\n" + old.map((m) => `${m.role}: ${m.content || ""}`).join("\n").slice(0, 60000) }],
+            ...(endpointId ? { endpointId, model: model || undefined } : {}),
+          }, controller.signal).catch(() => null);
+          if (runEpochRef.current !== epoch || controller.signal.aborted) return;
+          const summary = summaryRes?.message?.content?.trim();
+          if (summary) {
+            currentMessages = persistMessages([
+              { role: "user", content: t("[上下文已压缩] 以下是此前对话的交接摘要：") },
+              { role: "assistant", content: summary },
+              ...currentMessages.slice(cut),
+            ]);
+          }
         }
       }
       for (let round = 0; round < Math.max(1, loadTermBotConfig().rounds || 30); round += 1) {
+        if (runEpochRef.current !== epoch || controller.signal.aborted) return;
         const [endpointId, model] = provider.split("\u0000");
         const response = await api<TermBotResponse>("/api/termbot/chat", "POST", {
           mode,
           messages: currentMessages,
           ...(endpointId ? { endpointId, model: model || undefined } : {}),
-        });
+        }, controller.signal);
+        if (runEpochRef.current !== epoch || controller.signal.aborted) return;
         const assistant = assistantMessage(response.message?.content || "", response.message?.toolCalls || []);
         currentMessages = persistMessages([...currentMessages, assistant]);
         const calls = response.message?.toolCalls || [];
@@ -769,8 +1090,10 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
 
         const results: ChatMessage[] = [];
         const waiting = new Set<string>();
+        let pauseForUser = false;
         let terminalOutputProvided = false;
         for (const call of calls) {
+          if (runEpochRef.current !== epoch || controller.signal.aborted) return;
           if (call.name === "read_terminal") {
             commitCard({ id: call.id, name: call.name, status: "done", detail: t("已读取当前终端输出") });
             if (terminalOutputProvided) results.push(toolResult(call, "当前轮次已提供终端输出。"));
@@ -784,6 +1107,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
           if (call.name === "present_options") {
             commitCard({ id: call.id, name: call.name, status: "done", detail: call.arguments });
             results.push(toolResult(call, "选项卡已展示给用户，等待用户选择。"));
+            pauseForUser = true;
             continue;
           }
           if (call.name === "type_into_terminal" && mode !== "plan") {
@@ -794,15 +1118,17 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
             } else if (session.ended) {
               commitCard({ id: call.id, name: call.name, command, status: "error", detail: t("会话已结束") });
               results.push(toolResult(call, "当前终端会话已结束，命令未发送。"));
-            } else if (mode === "ask" || (mode === "auto" && !/^\s*(ls|cat|pwd|echo|whoami|hostname|date|ps|df|du|free|uptime|head|tail|grep|wc|which|env|id|uname|stat|file|find\b[^;|&]*$)/.test(command))) {
+            } else if (mode === "ask" || (mode === "auto" && !isSafeAutoReadCommand(command))) {
               waiting.add(call.id);
               commitCard({ id: call.id, name: call.name, command, status: "waiting" });
             } else {
               commitCard({ id: call.id, name: call.name, command, status: "sending", detail: t("正在输入…") });
               await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+              if (runEpochRef.current !== epoch || controller.signal.aborted) return;
               const outputReady = waitForTerminalOutput(session.sid);
               onInput(session.sid, `${command}\r`);
               await outputReady;
+              if (runEpochRef.current !== epoch || controller.signal.aborted) return;
               commitCard({ id: call.id, name: call.name, command, status: "done", detail: t("已输入当前终端") });
               results.push(toolResult(call, "命令已通过当前终端输入通道发送。"));
             }
@@ -815,9 +1141,11 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
             } else {
               try {
                 const result = await executeDeviceTool(call);
+                if (runEpochRef.current !== epoch || controller.signal.aborted) return;
                 commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "done", detail: t("已完成") });
                 results.push(toolResult(call, result));
               } catch (failure) {
+                if (runEpochRef.current !== epoch || controller.signal.aborted) return;
                 const message = errorMessage(failure);
                 commitCard({ id: call.id, name: call.name, command: toolSummary(call), args: call.arguments, status: "error", detail: message });
                 results.push(toolResult(call, `操作失败：${message}`));
@@ -829,21 +1157,28 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
           results.push(toolResult(call, "此终端助手不支持该工具调用。"));
         }
 
+        if (runEpochRef.current !== epoch || controller.signal.aborted) return;
         currentMessages = persistMessages([...currentMessages, ...results]);
         if (waiting.size) {
           pendingCalls.current = waiting;
           return;
         }
+        if (pauseForUser) return;
       }
+      if (runEpochRef.current !== epoch || controller.signal.aborted) return;
       persistMessages([...messagesRef.current, assistantMessage(t("本轮工具调用已达到上限，请继续提问。"))]);
     } catch (failure) {
+      if (runEpochRef.current !== epoch || controller.signal.aborted) return;
       const message = errorMessage(failure);
       setError(message);
       setLastFailed(true);
       persistMessages([...messagesRef.current, assistantMessage(t("请求失败：{{reason}}", { reason: message }))]);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (runEpochRef.current === epoch) {
+        if (runAbortRef.current === controller) runAbortRef.current = null;
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -864,10 +1199,10 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
       : item.kind === "upload"
         ? `[${t("附件")} ${item.label}]\n${item.content || ""}`
         : `[${t("文件")} ${item.path}]`).join("\n\n");
-    const content = [quote ? `[引用] ${quote.slice(0, 500)}` : "", context, text || t("请分析附件")].filter(Boolean).join("\n\n");
+    const content = [context, text || t("请分析附件")].filter(Boolean).join("\n\n");
     setDraft("");
     setAttachments([]);
-    setQuote("");
+    setActiveMenu("none");
     const next = persistMessages([...messagesRef.current, { role: "user" as const, content }]);
     void runConversation(next);
   }
@@ -888,19 +1223,30 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
       {peer ? `@${peer.atName}` : session.peerId}{session.ended ? ` · ${t("已结束")}` : ""}
     </Text>
   );
+  const currentModeInfo = TERMBOT_MODES.find((item) => item.value === mode) ?? TERMBOT_MODES[0];
 
   return (
-    <TerminalDrawerFrame side="right" title="termBot" subtitle={subtitle} sessionId={session.sid} onClose={onClose} inline={inline}>
+    <TerminalDrawerFrame
+      side="right"
+      title="termBot"
+      titleExtra={<HelpTip label="termBot" help={t("可以询问当前终端的可见输出；切换至询问、自动或全权模式后，AI 才能提议或执行命令。")} />}
+      subtitle={subtitle}
+      sessionId={session.sid}
+      onClose={onClose}
+      inline={inline}
+      open={open}
+      otherDrawerOpen={otherDrawerOpen}
+    >
       <Flexbox gap={8} className="mesh-termbot-panel">
         {session.ended && <Block variant="outlined" padding={8}><Text type="secondary" fontSize={12}>{t("此终端会话已结束，可继续查看已有输出。")}</Text></Block>}
         <div ref={scroll} className="mesh-termbot-messages" aria-live="polite">
-          <TermBotTranscriptContent messages={messages} cards={cards} busy={busy} sessionEnded={session.ended} onSettle={settleTool} onChooseOption={(label) => submit(label)} onQuote={(text) => setQuote(text)} onDelete={(index) => persistMessages(messagesRef.current.filter((_, i) => i !== index))} />
+          <TermBotTranscriptContent messages={messages} cards={cards} busy={busy} sessionEnded={session.ended} onSettle={settleTool} onChooseOption={(label) => submit(label)} />
         </div>
         <Feedback placement="top" error={error} />
         {lastFailed && !busy && (
           <div><Button htmlType="button" size="small" variant="outline" onClick={rerunFailed}>{t("重新运行")}</Button></div>
         )}
-        <div className="mesh-termbot-composer">
+        <div ref={composerRef} className="mesh-termbot-composer" style={{ position: "relative" }}>
           {attachments.length > 0 && (
             <div className="mesh-termbot-chips">
               {attachments.map((item, index) => (
@@ -911,23 +1257,70 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
               ))}
             </div>
           )}
-          {quote && <div className="mesh-termbot-chips"><span className="mesh-termbot-chip">{t("引用")}：{quote.slice(0, 60)}<button type="button" aria-label={t("移除")} onClick={() => setQuote("")}><X size={12} /></button></span></div>}
           <textarea value={draft} rows={2} maxLength={8000} placeholder={t("输入关于当前终端的问题")} disabled={!loaded || busy || pendingCalls.current.size > 0}
             onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
             }} />
           <div className="mesh-termbot-composer-bar">
-          <button type="button" className="mesh-termbot-mode-tag" title={t("点击切换模式")}
-            onClick={() => {
-              const order: TermBotMode[] = ["plan", "ask", "auto", "bypass"];
-              const next = order[(order.indexOf(mode) + 1) % order.length];
-              setMode(next); try { localStorage.setItem(TERMBOT_MODE_KEY, next); } catch {}
-            }}>{t(mode === "plan" ? "规划" : mode === "ask" ? "询问" : mode === "auto" ? "自动" : "全权")}</button>
+          <span style={{ position: "relative", display: "inline-flex" }}>
+            <button
+              type="button"
+              className="mesh-termbot-mode-tag"
+              aria-haspopup="menu"
+              aria-expanded={activeMenu === "mode"}
+              title={t(currentModeInfo.desc)}
+              style={mode === "bypass" ? {
+                borderColor: "var(--lobe-color-error, #ff4d4f)",
+                color: "var(--lobe-color-error, #ff4d4f)",
+                background: "color-mix(in srgb, var(--lobe-color-error, #ff4d4f) 10%, var(--lobe-color-bg-container))",
+              } : undefined}
+              onClick={() => setActiveMenu((current) => current === "mode" ? "none" : "mode")}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                {t(currentModeInfo.label)}
+                <ChevronDown size={12} />
+              </span>
+            </button>
+            {activeMenu === "mode" && (
+              <span className="mesh-termbot-provider-menu" role="menu" style={{ minWidth: 240 }}>
+                {TERMBOT_MODES.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={mode === item.value}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      gap: 2,
+                      whiteSpace: "normal",
+                      minHeight: "auto",
+                      padding: "8px 10px",
+                      background: mode === item.value ? "var(--lobe-color-fill-secondary, rgba(127,127,127,.12))" : undefined,
+                      color: item.danger ? "var(--lobe-color-error, #ff4d4f)" : undefined,
+                    }}
+                    onClick={() => {
+                      if (item.value === "bypass" && mode !== "bypass") {
+                        setActiveMenu("none");
+                        setBypassConfirmOpen(true);
+                      } else {
+                        applyMode(item.value);
+                      }
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{t(item.label)}</span>
+                    <span style={{ fontSize: 11.5, color: item.danger ? "var(--lobe-color-error, #ff4d4f)" : "var(--lobe-color-text-secondary)", opacity: item.danger ? 0.85 : 1 }}>{t(item.desc)}</span>
+                  </button>
+                ))}
+              </span>
+            )}
+          </span>
           <span className="mesh-termbot-provider" style={{ position: "relative" }}><Bot size={14} />
-            <button type="button" className="mesh-termbot-provider-btn" onClick={() => setProviderOpen(!providerOpen)}>
+            <button type="button" className="mesh-termbot-provider-btn" aria-expanded={activeMenu === "provider"} onClick={() => setActiveMenu((current) => current === "provider" ? "none" : "provider")}>
               {provider ? provider.split("\u0000")[1] : t("平台默认")} <ChevronDown size={13} />
             </button>
-            {providerOpen && (
+            {activeMenu === "provider" && (
               <span className="mesh-termbot-provider-menu">
                 <input autoFocus value={providerQuery} placeholder={t("搜索")} onChange={(event) => setProviderQuery(event.target.value)} />
                 {[{ value: "", label: t("平台默认") },
@@ -936,7 +1329,7 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
                     return models.map((item) => ({ value: `${endpoint.id}\u0000${item.name}`, label: `${endpoint.name} · ${item.name}` }));
                   })].filter((item) => item.label.toLowerCase().includes(providerQuery.toLowerCase())).map((item) => (
                   <button key={item.value || "default"} type="button" onClick={() => {
-                    setProvider(item.value); setProviderOpen(false);
+                    setProvider(item.value); setActiveMenu("none");
                     try { localStorage.setItem("paseoterm.termbot.provider", item.value); } catch {}
                   }}>{item.label}</button>
                 ))}
@@ -946,15 +1339,21 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
         </div>
         <div className="mesh-termbot-composer-actions">
             <span style={{ position: "relative", display: "inline-flex" }}>
-              <button type="button" className="mesh-termbot-icon-btn" title={t("termBot 设置")} aria-label={t("termBot 设置")} onClick={() => setConfigOpen(!configOpen)}><Settings size={16} /></button>
-              {configOpen && (
-                <span className="mesh-termbot-attach-menu" style={{ minWidth: 240, padding: 12, gap: 8 }}>
-                  {([["rounds", t("工具轮次上限")], ["outputChars", t("终端输出字符上限")], ["historyLimit", t("历史消息上限")], ["attachChars", t("附件字符上限")]] as [keyof TermBotConfig, string][]).map(([key, label]) => (
-                    <label key={key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: 13 }}>
+              <button type="button" className="mesh-termbot-icon-btn" title={t("termBot 设置")} aria-label={t("termBot 设置")} aria-expanded={activeMenu === "config"} onClick={() => setActiveMenu((current) => current === "config" ? "none" : "config")}><Settings size={16} /></button>
+              {activeMenu === "config" && (
+                <span className="mesh-termbot-attach-menu" style={{ minWidth: 250, padding: 12, gap: 8 }}>
+                  {([
+                    ["rounds", t("工具轮次上限"), 1, 100],
+                    ["outputChars", t("终端输出字符上限"), 1000, 100000],
+                    ["historyLimit", t("历史消息上限"), 1, MAX_TOTAL_MESSAGES],
+                    ["attachChars", t("附件字符上限"), 1000, MAX_ATTACH_CHARS],
+                  ] as [keyof TermBotConfig, string, number, number][]).map(([fieldKey, label, min, max]) => (
+                    <label key={fieldKey} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: 13 }}>
                       {label}
-                      <input type="number" min={1} value={botConfig[key]} style={{ width: 90, padding: "4px 8px", borderRadius: 8, border: "1px solid var(--lobe-color-border)", background: "transparent", color: "inherit" }}
+                      <input type="number" min={min} max={max} value={botConfig[fieldKey]} style={{ width: 90, padding: "4px 8px", borderRadius: 8, border: "1px solid var(--lobe-color-border)", background: "transparent", color: "inherit" }}
                         onChange={(event) => {
-                          const next = { ...botConfig, [key]: Math.max(1, Number(event.target.value) || 1) };
+                          const raw = Number(event.target.value) || min;
+                          const next = { ...botConfig, [fieldKey]: Math.max(min, Math.min(max, Math.floor(raw))) };
                           setBotConfig(next);
                           try { localStorage.setItem(TERMBOT_CONFIG_KEY, JSON.stringify(next)); } catch {}
                         }} />
@@ -964,27 +1363,31 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
               )}
             </span>
             <span style={{ position: "relative", display: "inline-flex" }}>
-              <button type="button" className="mesh-termbot-icon-btn" title={t("添加附件")} aria-label={t("添加附件")} onClick={() => setAttachOpen(!attachOpen)}><Paperclip size={16} /></button>
-              {attachOpen && (
+              <button type="button" className="mesh-termbot-icon-btn" title={t("添加附件")} aria-label={t("添加附件")} aria-expanded={activeMenu === "attach"} onClick={() => setActiveMenu((current) => current === "attach" ? "none" : "attach")}><Paperclip size={16} /></button>
+              {activeMenu === "attach" && (
                 <span className="mesh-termbot-attach-menu">
                   <button type="button" onClick={() => {
-                    setAttachOpen(false);
+                    setActiveMenu("none");
                     const root = session.cwd || peer?.fsHome || "";
                     setTreeRoot(root);
                     setTreeOpen(true);
                     if (root) void directories.load(session.peerId, root).catch(() => {});
                   }}>{t("从终端选择")}</button>
-                  <button type="button" onClick={() => { setAttachOpen(false); uploadRef.current?.click(); }}>{t("从本地上传")}</button>
-                  <button type="button" onClick={() => { setAttachOpen(false); setSnippetOpen(true); void api<{ snippets: { id: string; title: string }[] }>("/api/snippets").then((r) => setSnippets(r.snippets || [])).catch(() => setSnippets([])); }}>{t("代码片段")}</button>
-                  <button type="button" onClick={() => { setAttachOpen(false); if (window.confirm(t("确定要重置会话吗？当前对话上下文将被清空。"))) { persistMessages([]); setCards([]); setQuote(""); setAttachments([]); } }}>{t("重置会话")}</button>
+                  <button type="button" onClick={() => { setActiveMenu("none"); uploadRef.current?.click(); }}>{t("从本地上传")}</button>
+                  <button type="button" onClick={() => { setActiveMenu("snippet"); void api<{ snippets: { id: string; title: string }[] }>("/api/snippets").then((r) => setSnippets(r.snippets || [])).catch(() => setSnippets([])); }}>{t("代码片段")}</button>
+                  <button type="button" onClick={() => { setActiveMenu("none"); setResetConfirmOpen(true); }}>{t("重置会话")}</button>
                 </span>
               )}
             </span>
-            {snippetOpen && (
-              <span className="mesh-termbot-attach-menu" style={{ position: "absolute", bottom: 48, right: 8, zIndex: 20, maxHeight: "50dvh", overflowY: "auto" }}>
+            {activeMenu === "snippet" && (
+              <span className="mesh-termbot-attach-menu" style={{ position: "absolute", bottom: "calc(100% + 8px)", right: 8, zIndex: 20, minWidth: 200, maxHeight: "50dvh", overflowY: "auto" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "4px 6px 6px", borderBottom: "1px solid var(--lobe-color-border)", marginBottom: 4 }}>
+                  <Text strong fontSize={12}>{t("代码片段")}</Text>
+                  <button type="button" aria-label={t("关闭")} title={t("关闭")} style={{ padding: 4, display: "inline-flex", alignItems: "center" }} onClick={() => setActiveMenu("none")}><X size={14} /></button>
+                </div>
                 {snippets.length ? snippets.map((sn) => (
-                  <button key={sn.id} type="button" onClick={() => { setSnippetOpen(false); void api<{ snippet: { title: string; content: string } }>(`/api/snippets/${sn.id}`).then((r) => setDraft((d) => `${d}${d ? "\n" : ""}[片段 ${r.snippet.title}]\n\`\`\`\n${r.snippet.content}\n\`\`\``)).catch(() => {}); }}>{sn.title}</button>
-                )) : <span style={{ padding: 8, fontSize: 13 }}>{t("暂无代码片段")}</span>}
+                  <button key={sn.id} type="button" onClick={() => { setActiveMenu("none"); void api<{ snippet: { title: string; content: string } }>(`/api/snippets/${sn.id}`).then((r) => setDraft((d) => `${d}${d ? "\n" : ""}[${t("片段")} ${r.snippet.title}]\n\`\`\`\n${r.snippet.content}\n\`\`\``)).catch(() => {}); }}>{sn.title}</button>
+                )) : <span style={{ padding: 8, fontSize: 13, color: "var(--lobe-color-text-secondary)" }}>{t("暂无代码片段")}</span>}
               </span>
             )}
             <button type="button" className="mesh-termbot-send" title={t("发送")} aria-label={t("发送")}
@@ -995,11 +1398,29 @@ export function TerminalBotDrawer({ mesh, peer, session, onInput, onClose, inlin
             event.target.value = "";
             void Promise.all(files.map(async (file) => ({
               kind: "upload" as const, label: file.name,
-              content: (await file.text().catch(() => "")).slice(0, Math.max(1000, loadTermBotConfig().attachChars || 200000)),
+              content: (await file.text().catch(() => "")).slice(0, Math.min(MAX_ATTACH_CHARS, Math.max(1000, loadTermBotConfig().attachChars || MAX_ATTACH_CHARS))),
             }))).then((items) => setAttachments((current) => [...current, ...items]));
           }} />
         </div>
       </Flexbox>
+      {resetConfirmOpen && (
+        <ConfirmAction
+          title={t("重置会话")}
+          description={t("确定要重置会话吗？当前对话上下文将被清空。")}
+          label={t("确认重置")}
+          onClose={() => setResetConfirmOpen(false)}
+          action={resetSession}
+        />
+      )}
+      {bypassConfirmOpen && (
+        <ConfirmAction
+          title={t("切换到全权模式")}
+          description={t("全权模式下，AI 将直接执行所有终端命令与文件写入工具，无需逐项确认。请仅在受信任的环境中启用。")}
+          label={t("确认启用全权模式")}
+          onClose={() => setBypassConfirmOpen(false)}
+          action={async () => { applyMode("bypass"); }}
+        />
+      )}
       {treeOpen && peer && mesh && (
         <Modal open zIndex={16000} className="mesh-termbot-tree-modal" onCancel={() => setTreeOpen(false)} title={t("从终端选择")} footer={(
           <Flexbox horizontal justify="flex-end" gap={8}>

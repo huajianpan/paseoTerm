@@ -27,17 +27,29 @@ function insertText(line: TerminalLineState, value: string): TerminalLineState {
 
 function deleteForward(line: TerminalLineState): TerminalLineState {
   if (line.cursor >= line.text.length) return line;
+  let step = 1;
+  if (line.cursor + 1 < line.text.length) {
+    const high = line.text.charCodeAt(line.cursor);
+    const low = line.text.charCodeAt(line.cursor + 1);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) step = 2;
+  }
   return {
-    text: line.text.slice(0, line.cursor) + line.text.slice(line.cursor + 1),
+    text: line.text.slice(0, line.cursor) + line.text.slice(line.cursor + step),
     cursor: line.cursor,
   };
 }
 
 function deleteBackward(line: TerminalLineState): TerminalLineState {
   if (line.cursor <= 0) return line;
+  let step = 1;
+  if (line.cursor >= 2) {
+    const low = line.text.charCodeAt(line.cursor - 1);
+    const high = line.text.charCodeAt(line.cursor - 2);
+    if (low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff) step = 2;
+  }
   return {
-    text: line.text.slice(0, line.cursor - 1) + line.text.slice(line.cursor),
-    cursor: line.cursor - 1,
+    text: line.text.slice(0, line.cursor - step) + line.text.slice(line.cursor),
+    cursor: line.cursor - step,
   };
 }
 
@@ -174,18 +186,27 @@ function commonPrefixLength(left: string, right: string): number {
   return index;
 }
 
-export function trustedResync(before: string, after: string): boolean {
-  if (!before || !after) return false;
+export function trustedResync(before: string, after: string, kind: "history" | "completion" = "completion"): boolean {
+  if (!after) return false;
+  if (!before || kind === "history") return true;
   return commonPrefixLength(before, after) > 0 || before.startsWith(after) || after.startsWith(before);
 }
 
 export function stripPrompt(rawLine: string): string | null {
+  const winPrompt = /^(?:PS\s+)?[A-Za-z]:\\[^>\r\n]*>(?:\s+|$)/.exec(rawLine);
+  if (winPrompt) {
+    const text = rawLine.slice(winPrompt[0].length).trimStart();
+    return text || null;
+  }
   let marker = -1;
   for (let index = 0; index < rawLine.length; index++) {
     const char = rawLine[index];
-    if (char !== "$" && char !== "#" && char !== ">" && char !== "❯") continue;
+    if (char !== "$" && char !== "#" && char !== ">" && char !== "❯" && char !== "%") continue;
     const next = rawLine[index + 1];
-    if (next === undefined || /\s/.test(next)) marker = index;
+    if (next === undefined || /\s/.test(next)) {
+      marker = index;
+      break;
+    }
   }
   if (marker < 0) return null;
   const text = rawLine.slice(marker + 1).trimStart();
@@ -195,13 +216,15 @@ export function stripPrompt(rawLine: string): string | null {
 export function resyncTerminalLine(rawLine: string, before: TerminalLineState, options: {
   bufferType: "normal" | "alternate";
   isWrapped: boolean;
+  kind?: "history" | "completion";
 }): TerminalLineState | null {
   if (options.bufferType !== "normal" || options.isWrapped) return null;
   const text = stripPrompt(rawLine);
-  if (!text || !trustedResync(before.text, text)) return null;
+  if (!text || !trustedResync(before.text, text, options.kind)) return null;
   return { text, cursor: text.length };
 }
 
 export function candidateSuffix(candidate: string, line: TerminalLineState): string {
+  if (line.cursor < line.text.length) return "";
   return candidate.slice(Math.max(0, Math.min(line.cursor, candidate.length)));
 }

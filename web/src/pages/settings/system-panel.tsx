@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Block, Button, Flexbox, Input, Switch, Tabs, Text } from "@lobehub/ui";
-import { Field } from "@/components/form-tools";
+import { Field, HelpTip } from "@/components/form-tools";
 import { Feedback } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
 import { api } from "@/lib/api";
@@ -43,9 +43,9 @@ function ConversationCleanup() {
     <Block variant="outlined" padding={16}>
       <form onSubmit={save}>
         <Flexbox gap={12}>
-          <Flexbox gap={4}>
+          <Flexbox horizontal align="center" gap={6}>
             <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("会话自动清理")}</Text>
-            <Text type="secondary" fontSize={13}>{t("闲置天数按用户最后一次在该会话发消息计算；0 表示关闭自动清理。")}</Text>
+            <HelpTip label={t("会话自动清理")} help={t("闲置天数按用户最后一次在该会话发消息计算；0 表示关闭自动清理。")} />
           </Flexbox>
           <Field label={t("闲置天数")} htmlFor={`${field}-days`} help={t("推荐 30 天，给回访留出一个月。调小会更早清理闲置会话，调大会延长保留，0 关闭。主聊天与置顶会话始终保留，归档会话照常计算闲置时间。")}>
             <Input id={`${field}-days`} type="number" min={0} max={3650} step="1" required value={days}
@@ -76,10 +76,12 @@ function TransferNotifySetting() {
     <Block variant="outlined" padding={16}>
       <Flexbox gap={8}>
         <Flexbox horizontal align="center" justify="space-between" gap={8}>
-          <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("传输桌面通知")}</Text>
+          <Flexbox horizontal align="center" gap={6}>
+            <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("传输桌面通知")}</Text>
+            <HelpTip label={t("传输桌面通知")} help={t("文件传输完成或失败时发送桌面通知（本机浏览器偏好）。")} />
+          </Flexbox>
           <Switch checked={on} aria-label={t("传输桌面通知")} onChange={(value) => { setOn(value); setTransferNotifyEnabled(value); if (value) void requestTransferNotify().then(setPermission); }} />
         </Flexbox>
-        <Text type="secondary" fontSize={13}>{t("文件传输完成或失败时发送桌面通知（本机浏览器偏好）。")}</Text>
         {on && permission === "default" && (
           <div><Button htmlType="button" size="small" variant="outline" onClick={() => void requestTransferNotify().then(setPermission)}>{t("授权通知")}</Button></div>
         )}
@@ -91,11 +93,14 @@ function TransferNotifySetting() {
 }
 
 /* 系统设置双层 tab（2026-12-09，与 Agent 一致）：外观与会话 / 终端 / 数据与存储 / 服务访问 / 应用与平台 */
-export function SystemPanel({ active, onChange }: { active: boolean; onChange: () => void }) {
+export function SystemPanel({ active, subTab = "appearance", onSubTabChange, onChange }: {
+  active: boolean; subTab?: string; onSubTabChange?: (next: string) => void; onChange: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <Tabs
-      defaultActiveKey="appearance"
+      activeKey={subTab}
+      onChange={onSubTabChange}
       items={[
         { key: "appearance", label: t("外观与会话"), children: (
           <Flexbox gap={16}><AvatarPanel /><ConversationCleanup /><TransferNotifySetting /></Flexbox>
@@ -103,7 +108,7 @@ export function SystemPanel({ active, onChange }: { active: boolean; onChange: (
         { key: "terminal", label: t("终端"), children: <TerminalHintSetsPanel /> },
         { key: "data", label: t("数据与存储"), children: (
           <Flexbox gap={16}>
-            <D1KeepPanel active={active} />
+            <D1KeepPanel active={active && subTab === "data"} />
             <Block variant="outlined" padding={16}><BackupPanel onChange={onChange} /></Block>
           </Flexbox>
         ) },

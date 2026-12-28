@@ -86,6 +86,7 @@ export function usePeers() {
   const [state, setState] = useState<PeerState>({ status: "loading" });
   const [revision, setRevision] = useState(0);
   const pending = useRef<AbortController | null>(null);
+  const lastSnapshot = useRef("");
   const refresh = useCallback(() => setRevision((previous) => previous + 1), []);
 
   useEffect(() => onBus("peers:changed", refresh), [refresh]);
@@ -93,6 +94,7 @@ export function usePeers() {
   useEffect(() => {
     function expire() {
       pending.current?.abort();
+      lastSnapshot.current = "";
       setState({ status: "unauthorized" });
     }
     window.addEventListener(SESSION_EXPIRED, expire);
@@ -111,7 +113,10 @@ export function usePeers() {
           signal: controller.signal,
         });
         if (response.status === 401) {
-          if (!controller.signal.aborted) setState({ status: "unauthorized" });
+          if (!controller.signal.aborted) {
+            lastSnapshot.current = "";
+            setState({ status: "unauthorized" });
+          }
           return;
         }
         if (!response.ok) throw new Error(i18n.t("设备列表请求失败（HTTP {{status}}）", { status: response.status }));
@@ -122,14 +127,28 @@ export function usePeers() {
         if (!controller.signal.aborted) {
           // 全站统一：在在线设备排前面，离线排后面，组内按 @名排序；所有用到 peers 的列表/选择器自动生效
           const sorted = [...data.peers].sort((a, b) => Number(b.online) - Number(a.online) || a.atName.localeCompare(b.atName));
-          setState({ status: "ready", peers: sorted, roles: data.roles ?? [] });
+          const roles: Role[] = data.roles ?? [];
+          const serialized = JSON.stringify({ peers: sorted, roles });
+          setState((previous) => {
+            if (previous.status === "ready" && !previous.warning && lastSnapshot.current === serialized) {
+              return previous;
+            }
+            lastSnapshot.current = serialized;
+            return { status: "ready", peers: sorted, roles };
+          });
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           const message = error instanceof Error && !(error instanceof TypeError)
             ? error.message
             : i18n.t("无法连接到设备接口");
-          setState((previous) => previous.status === "ready" ? { ...previous, warning: message } : { status: "error", message });
+          setState((previous) => {
+            if (previous.status === "ready") {
+              return previous.warning === message ? previous : { ...previous, warning: message };
+            }
+            lastSnapshot.current = "";
+            return { status: "error", message };
+          });
         }
       }
     }

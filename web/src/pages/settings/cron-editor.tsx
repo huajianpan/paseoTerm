@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Block, Button, Checkbox, Flexbox, Input, Text, TextArea } from "@lobehub/ui";
+import { AutoComplete, Block, Button, Checkbox, Flexbox, Input, Text, TextArea } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
 import { ChevronDown } from "lucide-react";
-import { Choice, Field, MODE_OPTIONS } from "@/components/form-tools";
+import { Choice, Field, HelpTip, MODE_OPTIONS } from "@/components/form-tools";
 import { CopyButton } from "@/components/markdown";
 import { PeerLabel } from "@/components/device-picker";
 import { Feedback, Pager } from "@/components/page-tools";
+import i18n from "@/lib/i18n";
 import { formatFull } from "@/lib/time";
 import type { Peer } from "@/hooks/use-peers";
 import { useAction } from "@/hooks/use-resource";
@@ -21,37 +22,81 @@ export type CronJob = CronDefaults & {
   notification?: { when: string; method: string; format: string; template: string; hasUrl: boolean; headerCount: number } | null;
 };
 
-type ScheduleBuilder = { frequency: string; every: number; minute: number; time: string; date: number; days: number[] };
+type ScheduleBuilder = { frequency: string; every: string; minute: string; time: string; date: string; days: number[] };
 const frequencies = [
   { value: "minute", label: "每隔几分钟" }, { value: "hour", label: "每小时" }, { value: "day", label: "每日" },
   { value: "week", label: "每周" }, { value: "month", label: "每月" }, { value: "advanced", label: "高级表达式" },
 ];
-const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
-const builderDefaults = { every: 2, minute: 0, time: "09:00", date: 1, days: [0] };
+export const CRON_REASONS: Record<string, string> = {
+  hard_blocked: "触发硬拦截",
+  misfire: "错过执行窗口",
+  overlap: "上次运行尚未结束",
+  retry_pending: "已有待重试计划",
+  device_scope: "超出设备范围",
+  peer_missing: "目标节点不存在",
+  execution_timeout: "执行超时",
+  approval_timeout: "审批超时",
+  execution_error: "执行出错",
+  dispatch_error: "派发失败",
+  interrupted_before_dispatch: "派发前中断",
+  definition_changed: "任务定义已变更",
+  edited: "任务已编辑",
+  paused: "任务已暂停",
+  deleted: "任务已删除",
+  test_only: "仅测试通知",
+  webhook_timeout: "Webhook 超时",
+  destination_unavailable: "通知地址不可用",
+  template_error: "通知模板渲染失败",
+  http_error: "HTTP 状态异常",
+  network_error: "网络错误",
+  delivery_unknown: "投递状态未知",
+};
+const TIMEZONES = ["Asia/Shanghai", "UTC", "Asia/Tokyo", "America/Los_Angeles", "America/New_York", "Europe/London"];
+const builderDefaults: Omit<ScheduleBuilder, "frequency"> = { every: "2", minute: "0", time: "09:00", date: "1", days: [0] };
 const jobDefaults = { mode: "inherit", timeoutSeconds: 300, retryCount: 0, retryDelaySeconds: 60 };
 
 function parseBuilder(expression: string): ScheduleBuilder {
   try {
     const parsed = cronBuilder(parseCron(expression));
-    return parsed ? { ...builderDefaults, ...parsed, days: parsed.weekdays ?? builderDefaults.days } : { ...builderDefaults, frequency: "advanced" };
+    if (!parsed) return { ...builderDefaults, frequency: "advanced" };
+    return {
+      frequency: parsed.frequency,
+      every: parsed.every !== undefined ? String(parsed.every) : builderDefaults.every,
+      minute: parsed.minute !== undefined ? String(parsed.minute) : builderDefaults.minute,
+      time: parsed.time ?? builderDefaults.time,
+      date: parsed.date !== undefined ? String(parsed.date) : builderDefaults.date,
+      days: parsed.weekdays ?? builderDefaults.days,
+    };
   }
   catch { return { ...builderDefaults, frequency: "advanced" }; }
 }
 
 function toExpression(builder: ScheduleBuilder) {
   const [hour, minute] = builder.time.split(":").map(Number);
-  if (builder.frequency === "minute") return builder.every === 1 ? "* * * * *" : `*/${builder.every} * * * *`;
-  if (builder.frequency === "hour") return `${builder.minute} * * * *`;
-  if (!builder.time) return "";
+  if (builder.frequency === "minute") {
+    const every = Number(builder.every);
+    if (!builder.every.trim() || !Number.isInteger(every) || every < 1 || every > 59) return "";
+    return every === 1 ? "* * * * *" : `*/${every} * * * *`;
+  }
+  if (builder.frequency === "hour") {
+    const min = Number(builder.minute);
+    if (!builder.minute.trim() || !Number.isInteger(min) || min < 0 || min > 59) return "";
+    return `${min} * * * *`;
+  }
+  if (!builder.time || !Number.isInteger(hour) || !Number.isInteger(minute)) return "";
   if (builder.frequency === "day") return `${minute} ${hour} * * *`;
   if (builder.frequency === "week") return builder.days.length ? `${minute} ${hour} * * ${builder.days.join(",")}` : "";
-  if (builder.frequency === "month") return `${minute} ${hour} ${builder.date} * *`;
+  if (builder.frequency === "month") {
+    const day = Number(builder.date);
+    if (!builder.date.trim() || !Number.isInteger(day) || day < 1 || day > 31) return "";
+    return `${minute} ${hour} ${day} * *`;
+  }
   return "";
 }
 
 export function zonedTime(value: number | null | undefined, timezone?: string) {
   if (!value) return "—";
-  try { return new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", timeZone: timezone }).format(value); }
+  try { return new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language || "zh-CN", { dateStyle: "short", timeStyle: "medium", timeZone: timezone }).format(value); }
   catch { return formatFull(value); }
 }
 
@@ -77,7 +122,10 @@ function Targets({ peers, selected, onChange, optional }: { peers: Peer[]; selec
   const toggle = (peer: Peer, checked: boolean) => onChange(checked ? [...selected, peer.serverId] : selected.filter((id) => id !== peer.serverId));
   return (
     <Flexbox gap={4}>
-      <Text fontSize={14} strong>{t("目标节点")}{optional ? t("（可不选）") : ""} · {t("已选 {{count}}", { count: selected.length })}</Text>
+      <Flexbox horizontal align="center" gap={6}>
+        <Text fontSize={14} strong>{t("目标节点")}{optional ? t("（可不选）") : ""} · {t("已选 {{count}}", { count: selected.length })}</Text>
+        {optional && <HelpTip label={t("目标节点")} help={t("不选节点时，任务触发后由云端 Agent 根据提示词自行判断要操作哪台设备。")} />}
+      </Flexbox>
       <div ref={boxRef} style={{ position: "relative" }}>
         <Input
           readOnly
@@ -112,7 +160,6 @@ function Targets({ peers, selected, onChange, optional }: { peers: Peer[]; selec
           </Block>
         )}
       </div>
-      {optional && !selected.length && <Text type="secondary" fontSize={12}>{t("不选节点时，任务触发后由云端 Agent 根据提示词自行判断要操作哪台设备。")}</Text>}
       {missing.length > 0 && (
         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
           <Feedback inline error={t("{{count}} 个原目标已移除", { count: missing.length })} />
@@ -124,13 +171,16 @@ function Targets({ peers, selected, onChange, optional }: { peers: Peer[]; selec
 }
 
 export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: CronJob; defaults?: CronDefaults; peers: Peer[]; onClose: () => void; onSaved: () => void }) {
-  const { t, i18n } = useTranslation();
-  const dayNames = [0, 1, 2, 3, 4, 5, 6].map((index) => new Intl.DateTimeFormat(i18n.language, { weekday: "short" }).format(new Date(2023, 0, 1 + index)));
+  const { t, i18n: tr } = useTranslation();
+  const dayNames = [0, 1, 2, 3, 4, 5, 6].map((index) => new Intl.DateTimeFormat(tr.language, { weekday: "short" }).format(new Date(2023, 0, 1 + index)));
   const field = useId();
   const result = useAction();
   const test = useAction();
   const [kind, setKind] = useState(job?.kind ?? "command");
   const [targets, setTargets] = useState(job?.peerIds ?? (job?.peerId ? [job.peerId] : []));
+  const [command, setCommand] = useState(job?.command ?? "");
+  const [cwd, setCwd] = useState(job?.cwd ?? "");
+  const [prompt, setPrompt] = useState(job?.prompt ?? "");
   const settings = { ...jobDefaults, ...defaults, ...job };
   const [mode, setMode] = useState(settings.mode);
   const [schedule, setSchedule] = useState<Schedule>(job?.schedule ?? { type: "cron", timezone: "Asia/Shanghai", expression: "0 9 * * *", local: "" });
@@ -156,7 +206,17 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
   function updateBuilder(part: Partial<ScheduleBuilder>) {
     const next = { ...builder, ...part };
     setBuilder(next);
-    if (next.frequency !== "advanced") setSchedule({ ...schedule, expression: toExpression(next) });
+    if (next.frequency !== "advanced") {
+      const expr = toExpression(next);
+      if (expr) setSchedule((cur) => ({ ...cur, expression: expr }));
+    }
+  }
+
+  function clampBuilderField(key: "every" | "minute" | "date", min: number, max: number, fallback: string) {
+    const raw = builder[key].trim();
+    const num = Number(raw);
+    const clamped = !raw || !Number.isFinite(num) ? fallback : String(Math.min(max, Math.max(min, Math.round(num))));
+    if (clamped !== builder[key]) updateBuilder({ [key]: clamped });
   }
 
   function notice(fields: FormData) {
@@ -171,10 +231,16 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
     const fields = new FormData(event.currentTarget);
     if (targets.some((id) => !peers.some((peer) => peer.serverId === id))) { result.setError(t("有目标节点已不存在，请先移除无效节点")); return; }
     if (kind === "command" && !targets.length) { result.setError(t("固定命令任务请至少选择一个目标节点")); return; }
+    if (!schedule.timezone.trim()) { result.setError(t("请填写任务时区")); return; }
     void result.perform(async () => {
       await api(job ? `/api/cron/jobs/${encodeURIComponent(job.id)}` : "/api/cron/jobs", job ? "PUT" : "POST", {
-        name: fields.get("name"), peerIds: targets, peerId: targets[0] ?? "", kind, command: fields.get("command"), cwd: fields.get("cwd"), prompt: fields.get("prompt"), mode,
-        schedule, timeoutSeconds: Number(fields.get("timeoutSeconds")), retryCount: Number(fields.get("retryCount")), retryDelaySeconds: Number(fields.get("retryDelaySeconds")),
+        name: fields.get("name"), peerIds: targets, peerId: targets[0] ?? "", kind,
+        command: kind === "command" ? command : "",
+        cwd: kind === "command" ? cwd : "",
+        prompt: kind === "agent" ? prompt : "",
+        mode,
+        schedule: { ...schedule, timezone: schedule.timezone.trim() },
+        timeoutSeconds: Number(fields.get("timeoutSeconds")), retryCount: Number(fields.get("retryCount")), retryDelaySeconds: Number(fields.get("retryDelaySeconds")),
         notification: notice(fields),
       });
       onSaved();
@@ -185,24 +251,28 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
     <Modal
       open
       onCancel={() => { if (!result.busy && !test.busy) onClose(); }}
-      title={job ? t("编辑定时任务") : t("新建定时任务")}
+      title={(
+        <Flexbox horizontal align="center" gap={6}>
+          <span>{job ? t("编辑定时任务") : t("新建定时任务")}</span>
+          <HelpTip label={t("定时任务")} help={t("选择节点、调度时间和通知条件。")} />
+        </Flexbox>
+      )}
       width="min(100vw - 2rem, 48rem)"
       footer={null}
     >
       <form onSubmit={save}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={14}>{t("选择节点、调度时间和通知条件。")}</Text>
           <Field label={t("任务名")} htmlFor={`${field}-name`}><Input id={`${field}-name`} name="name" required maxLength={100} defaultValue={job?.name} /></Field>
           <Field label={t("任务类型")} htmlFor={`${field}-kind`}><Choice id={`${field}-kind`} value={kind} onChange={(value) => setKind(value as CronJob["kind"])} options={[{ value: "command", label: t("固定命令") }, { value: "agent", label: t("主 Agent") }]} /></Field>
           <Targets peers={peers} selected={targets} onChange={setTargets} optional={kind === "agent"} />
           {kind === "command" ? (
             <div className="form-grid">
-              <Field label={t("命令")} htmlFor={`${field}-command`}><Input id={`${field}-command`} name="command" defaultValue={job?.command} required maxLength={8000} spellCheck={false} /></Field>
-              <Field label={t("工作目录")} htmlFor={`${field}-cwd`}><Input id={`${field}-cwd`} name="cwd" defaultValue={job?.cwd} maxLength={1024} placeholder={t("绝对路径，留空用节点默认目录")} /></Field>
+              <Field label={t("命令")} htmlFor={`${field}-command`}><Input id={`${field}-command`} name="command" value={command} onChange={(event) => setCommand(event.target.value)} required maxLength={8000} spellCheck={false} /></Field>
+              <Field label={t("工作目录")} htmlFor={`${field}-cwd`}><Input id={`${field}-cwd`} name="cwd" value={cwd} onChange={(event) => setCwd(event.target.value)} maxLength={1024} placeholder={t("绝对路径，留空用节点默认目录")} /></Field>
             </div>
           ) : (
             <>
-              <Field label={t("Agent 提示词")} htmlFor={`${field}-prompt`}><TextArea id={`${field}-prompt`} name="prompt" defaultValue={job?.prompt} required maxLength={8000} autoSize={{ minRows: 3, maxRows: 6 }} /></Field>
+              <Field label={t("Agent 提示词")} htmlFor={`${field}-prompt`}><TextArea id={`${field}-prompt`} name="prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} required maxLength={8000} autoSize={{ minRows: 3, maxRows: 6 }} /></Field>
               <Field label={t("权限模式")} htmlFor={`${field}-mode`} help={t("定时任务无人值守：没人能点审批，选「询问」（含继承到全局询问）会在运行时按「自主」执行——风险阈值内自动通过、超阈值拒绝，硬拦截不变。")}><Choice id={`${field}-mode`} value={mode} onChange={setMode} options={[{ value: "inherit", label: t("继承全局设置") }, ...MODE_OPTIONS.filter((option) => option.value !== "ask").map((option) => ({ ...option, label: t(option.label) })), ...(mode === "ask" ? [{ value: "ask", label: t("询问（历史值，运行时按自主执行）") }] : [])]} /></Field>
             </>
           )}
@@ -211,8 +281,16 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
               <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("调度")}</Text>
               <div className="form-grid">
                 <Field label={t("调度方式")} htmlFor={`${field}-schedule`}><Choice id={`${field}-schedule`} value={schedule.type} onChange={(type) => setSchedule({ ...schedule, type })} options={[{ value: "cron", label: t("周期循环") }, { value: "once", label: t("固定时间 · 单次") }]} /></Field>
-                <Field label={t("任务时区")} htmlFor={`${field}-zone`}><Input id={`${field}-zone`} list={`${field}-zones`} required maxLength={100} value={schedule.timezone} onChange={(event) => setSchedule({ ...schedule, timezone: event.target.value })} /></Field>
-                <datalist id={`${field}-zones`}>{["Asia/Shanghai", "UTC", "Asia/Tokyo", "America/Los_Angeles", "America/New_York", "Europe/London"].map((zone) => <option key={zone} value={zone} />)}</datalist>
+                <Field label={t("任务时区")} htmlFor={`${field}-zone`}>
+                  <AutoComplete
+                    id={`${field}-zone`}
+                    value={schedule.timezone}
+                    onChange={(timezone) => setSchedule({ ...schedule, timezone })}
+                    options={TIMEZONES}
+                    placeholder="Asia/Shanghai"
+                    style={{ width: "100%" }}
+                  />
+                </Field>
               </div>
               {schedule.type === "once" ? (
                 <Field label={t("执行日期与时间")} htmlFor={`${field}-once`} help={t("使用任务时区。若当地时间重复，单次计划取较早的时点。")}><Input id={`${field}-once`} type="datetime-local" required value={schedule.local ?? ""} onChange={(event) => setSchedule({ ...schedule, local: event.target.value })} /></Field>
@@ -220,10 +298,10 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
                 <>
                   <div className="form-grid">
                     <Field label={t("频率")} htmlFor={`${field}-frequency`}><Choice id={`${field}-frequency`} value={builder.frequency} onChange={(frequency) => updateBuilder({ frequency })} options={frequencies.map((option) => ({ ...option, label: t(option.label) }))} /></Field>
-                    {builder.frequency === "minute" && <Field label={t("分钟间隔")} htmlFor={`${field}-every`}><Input id={`${field}-every`} type="number" min={1} max={59} value={builder.every} onChange={(event) => updateBuilder({ every: Number(event.target.value) })} /></Field>}
-                    {builder.frequency === "hour" && <Field label={t("第几分钟")} htmlFor={`${field}-minute`}><Input id={`${field}-minute`} type="number" min={0} max={59} value={builder.minute} onChange={(event) => updateBuilder({ minute: Number(event.target.value) })} /></Field>}
+                    {builder.frequency === "minute" && <Field label={t("分钟间隔")} htmlFor={`${field}-every`}><Input id={`${field}-every`} type="number" min={1} max={59} value={builder.every} onChange={(event) => updateBuilder({ every: event.target.value })} onBlur={() => clampBuilderField("every", 1, 59, "2")} /></Field>}
+                    {builder.frequency === "hour" && <Field label={t("第几分钟")} htmlFor={`${field}-minute`}><Input id={`${field}-minute`} type="number" min={0} max={59} value={builder.minute} onChange={(event) => updateBuilder({ minute: event.target.value })} onBlur={() => clampBuilderField("minute", 0, 59, "0")} /></Field>}
                     {["day", "week", "month"].includes(builder.frequency) && <Field label={t("执行时间")} htmlFor={`${field}-time`}><Input id={`${field}-time`} type="time" value={builder.time} onChange={(event) => updateBuilder({ time: event.target.value })} /></Field>}
-                    {builder.frequency === "month" && <Field label={t("每月第几天")} htmlFor={`${field}-date`}><Input id={`${field}-date`} type="number" min={1} max={31} value={builder.date} onChange={(event) => updateBuilder({ date: Number(event.target.value) })} /></Field>}
+                    {builder.frequency === "month" && <Field label={t("每月第几天")} htmlFor={`${field}-date`}><Input id={`${field}-date`} type="number" min={1} max={31} value={builder.date} onChange={(event) => updateBuilder({ date: event.target.value })} onBlur={() => clampBuilderField("date", 1, 31, "1")} /></Field>}
                   </div>
                   {builder.frequency === "week" && (
                     <Flexbox horizontal gap={12} style={{ flexWrap: "wrap" }}>
@@ -269,17 +347,18 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
                     <Field label={t("正文格式")} htmlFor={`${field}-format`}><Choice id={`${field}-format`} value={format} onChange={setFormat} options={[{ value: "json", label: "JSON" }, { value: "text", label: t("纯文本") }]} /></Field>
                   </div>
                   {!!job?.notification?.headerCount && (
-                    <Flexbox horizontal align="center" gap={8} style={{ minHeight: 40 }}>
+                    <Flexbox horizontal align="center" gap={8} style={{ minHeight: 40, flexWrap: "wrap" }}>
                       <Checkbox checked={replaceHeaders} onChange={(checked) => setReplaceHeaders(checked)} />
                       <Text fontSize={14}>{t("替换已保存的请求头")}</Text>
+                      <Text type="secondary" fontSize={12}>{t("当前已保存 {{count}} 个请求头", { count: job.notification.headerCount })}</Text>
                     </Flexbox>
                   )}
                   {replaceHeaders && (
                     <Flexbox gap={8}>
                       {headers.map((id, index) => (
-                        <Flexbox key={id} horizontal gap={8}>
-                          <Input name={`header-name-${id}`} placeholder={t("名称")} aria-label={t("请求头 {{n}} 名称", { n: index + 1 })} maxLength={100} style={{ flex: 1 }} />
-                          <Input name={`header-value-${id}`} placeholder={t("值")} aria-label={t("请求头 {{n}} 值", { n: index + 1 })} type="password" maxLength={4096} autoComplete="off" style={{ flex: 1 }} />
+                        <Flexbox key={id} horizontal gap={8} style={{ flexWrap: "wrap" }}>
+                          <Input name={`header-name-${id}`} placeholder={t("名称")} aria-label={t("请求头 {{n}} 名称", { n: index + 1 })} maxLength={100} style={{ flex: "1 1 8rem", minWidth: 120 }} />
+                          <Input name={`header-value-${id}`} placeholder={t("值")} aria-label={t("请求头 {{n}} 值", { n: index + 1 })} type="password" maxLength={4096} autoComplete="off" style={{ flex: "1 1 8rem", minWidth: 120 }} />
                           <Button htmlType="button" size="small" variant="ghost" onClick={() => setHeaders((current) => current.filter((entry) => entry !== id))}>{t("移除")}</Button>
                         </Flexbox>
                       ))}
@@ -296,7 +375,7 @@ export function CronEditor({ job, defaults, peers, onClose, onSaved }: { job?: C
                       const fields = new FormData(form);
                       void test.perform(async () => {
                         const answer = await api<{ status: string; reason?: string; http?: number }>("/api/cron/test", "POST", { jobId: job?.id, kind, name: fields.get("name"), peerId: targets[0] ?? "", notification: notice(fields) });
-                        if (answer.status !== "sent") throw new Error(t("发送失败 · {{reason}}{{http}}", { reason: answer.reason ?? t("未知原因"), http: answer.http ? ` · HTTP ${answer.http}` : "" }));
+                        if (answer.status !== "sent") throw new Error(t("发送失败 · {{reason}}{{http}}", { reason: answer.reason ? t(CRON_REASONS[answer.reason] ?? answer.reason) : t("未知原因"), http: answer.http ? ` · HTTP ${answer.http}` : "" }));
                       }, t("测试通知已发送"));
                     }}>{t("发送测试通知")}</Button>
                   </Flexbox>

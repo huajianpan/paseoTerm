@@ -1,4 +1,5 @@
 import { compareMessageCursor, type MessageCursor, type MessageReference } from "@/lib/chat";
+import i18n from "@/lib/i18n";
 
 export type DraftSnippet = { key: string; title: string; content: string };
 export type DraftTerminal = { sessionId: string; device: string; cwd: string; status: string; mark?: number };
@@ -20,7 +21,7 @@ export function readChatDraft(conversationId: string, isQueued: (id: string) => 
       if (!content) return [];
       return [{
         key: typeof entry?.key === "string" && entry.key ? entry.key.slice(0, 128) : crypto.randomUUID(),
-        title: typeof entry?.title === "string" && entry.title.trim() ? entry.title.trim().slice(0, 200) : "片段",
+        title: typeof entry?.title === "string" && entry.title.trim() ? entry.title.trim().slice(0, 200) : i18n.t("片段"),
         content,
       }];
     }).slice(0, 50) : [];

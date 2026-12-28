@@ -74,6 +74,7 @@ export function MessageFileCard({ file, mesh, onlinePeers }: { file: MessageFile
   const target = destinations.find((entry) => onlinePeers.has(entry.peer)) ?? destinations[0];
   const peerId = target?.peer;
   const path = target?.path;
+  const peerOnline = !!peerId && onlinePeers.has(peerId);
   const inline = typeof content === "string" || typeof contentB64 === "string";
   const accessible = inline || (!!peerId && !!path && status === "connected");
   const [remoteMime, setRemoteMime] = useState<string>();
@@ -102,6 +103,7 @@ export function MessageFileCard({ file, mesh, onlinePeers }: { file: MessageFile
 
   useEffect(() => {
     if (!image || !accessible) return;
+    if (!inline && !peerOnline) return;
     const controller = new AbortController();
     let url = "";
     let observer: IntersectionObserver | undefined;
@@ -120,8 +122,15 @@ export function MessageFileCard({ file, mesh, onlinePeers }: { file: MessageFile
       });
       observer.observe(card.current);
     }
-    return () => { controller.abort(); observer?.disconnect(); if (url) URL.revokeObjectURL(url); };
-  }, [image, accessible, inline, file.size, mime, loadPreview]);
+    return () => {
+      controller.abort();
+      observer?.disconnect();
+      if (url) {
+        URL.revokeObjectURL(url);
+        setThumbnail("");
+      }
+    };
+  }, [image, accessible, inline, peerOnline, file.size, mime, loadPreview]);
 
   async function perform(operation: (signal: AbortSignal) => Promise<void>, fallback: string) {
     if (work.current) return;

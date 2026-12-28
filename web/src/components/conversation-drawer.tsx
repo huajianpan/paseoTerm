@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, MoreHorizontal, Pencil, Pin, PinOff, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { ActionIcon, Block, Button, DropdownMenu, Flexbox, Input, Switch, Text } from "@lobehub/ui";
@@ -40,6 +40,7 @@ export function ConversationDrawer({ open, onClose, conversations, currentId, lo
   const [renaming, setRenaming] = useState<Conversation>();
   const [renameValue, setRenameValue] = useState("");
   const [deleting, setDeleting] = useState<Conversation>();
+  const renameCompositionEndAt = useRef(0);
 
   const needle = search.trim().toLocaleLowerCase();
   const visible = conversations.filter((conversation) => (conversation.id === currentId || showArchived || !conversation.archived)
@@ -81,11 +82,14 @@ export function ConversationDrawer({ open, onClose, conversations, currentId, lo
             {t("新建会话")}
           </Button>
           <Flexbox horizontal align="center" gap={8}>
-            <Switch checked={showArchived} onChange={onShowArchivedChange} />
+            <Switch checked={showArchived} aria-label={t("显示已归档")} onChange={onShowArchivedChange} />
             <Text fontSize={13}>{t("显示已归档")}</Text>
           </Flexbox>
+          {!!needle && (hasMore || (showArchived && archivedHasMore)) && (
+            <Text type="secondary" fontSize={12}>{t("仅筛选已加载的会话，可点下方加载更多")}</Text>
+          )}
           <Feedback inline error={error} />
-          <Feedback error={actionError} />
+          <Feedback error={actionError} onClose={() => setActionError("")} />
           <Flexbox gap={6} style={{ flex: 1, minHeight: 0, overflowY: "auto", paddingInlineEnd: 2 }}>
             {loading && !conversations.length && <Text type="secondary" fontSize={13}>{t("正在读取会话…")}</Text>}
             {!loading && !archivedLoading && !visible.length && <Text type="secondary" fontSize={13}>{t("暂无会话")}</Text>}
@@ -150,7 +154,7 @@ export function ConversationDrawer({ open, onClose, conversations, currentId, lo
                           onClick: () => setDeleting(conversation),
                         },
                       ]}>
-                        <ActionIcon icon={MoreHorizontal} size="small" title={t("会话操作")} aria-label={t("会话操作")} loading={busy.endsWith(conversation.id)} />
+                        <ActionIcon icon={MoreHorizontal} size="small" title={t("会话操作")} aria-label={t("会话操作")} loading={busy.endsWith(`:${conversation.id}`)} />
                       </DropdownMenu>
                     </span>
                   </Flexbox>
@@ -182,7 +186,11 @@ export function ConversationDrawer({ open, onClose, conversations, currentId, lo
           </>
         )}>
         <Input autoFocus aria-label={t("会话标题")} value={renameValue} maxLength={80} onChange={(event) => setRenameValue(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter") submitRename(); }} />
+          onCompositionEnd={() => { renameCompositionEndAt.current = Date.now(); }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || Date.now() - renameCompositionEndAt.current < 50) return;
+            if (event.key === "Enter") submitRename();
+          }} />
       </Modal>
       {deleting && <ConfirmAction title={t("删除会话")}
         description={t("删除「{{name}}」及其全部消息、运行记录和会话上下文？此操作不可撤销。", { name: deleting.title })}

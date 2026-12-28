@@ -2,21 +2,26 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, Clock3, History, RotateCcw, Trash2 } from "lucide-react";
 import { Block, Button, Flexbox, Input, Tag, Text } from "@lobehub/ui";
-import { Choice, ConfirmAction, Field } from "@/components/form-tools";
+import { Choice, ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
 import { TermBotTranscriptContent } from "@/components/terminal-drawers";
 import type { Peer } from "@/hooks/use-peers";
 import type { TermSession } from "@/hooks/use-terminals";
+import i18nLib from "@/lib/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { migrateLegacyTermBotHistory, type TermBotCard, type TermBotHistoryRecord, type TermBotHistorySummary, type TermBotMessage } from "@/lib/termbot-history";
 import { Feedback } from "@/components/page-tools";
 
 type ReconnectIntent = { record: TermBotHistoryRecord; peerId: string; cwd: string; sameDevice: boolean };
 
+function visibleMessageCount(messages: TermBotMessage[]) {
+  return messages.filter((message) => message.role === "user" || (message.role === "assistant" && (!!message.content || !!message.tool_calls?.length))).length;
+}
+
 function skipPendingCommands(record: TermBotHistoryRecord) {
   const skipped = new Set(record.cards.filter((card) => card.status === "waiting" || card.status === "sending").map((card) => card.id));
   const cards = record.cards.map((card) => skipped.has(card.id)
-    ? { ...card, status: "skipped" as const, detail: "恢复前已跳过；不会在新终端自动执行。" }
+    ? { ...card, status: "skipped" as const, detail: i18nLib.t("恢复前已跳过；不会在新终端自动执行。") }
     : card);
   const results = new Set(record.messages.filter((message) => message.role === "tool").map((message) => message.tool_call_id));
   const messages = [...record.messages];
@@ -46,15 +51,21 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
   const [intent, setIntent] = useState<ReconnectIntent>();
   const [restorePeerId, setRestorePeerId] = useState("");
   const [restoreCwd, setRestoreCwd] = useState("");
+  const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
   const [clearOffline, setClearOffline] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const PAGE = 8;
   const filtered = rows.filter((row) => !query.trim() || `${row.peerAtName} ${row.title} ${row.cwd}`.toLowerCase().includes(query.trim().toLowerCase()));
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE));
-  const pageRows = filtered.slice(page * PAGE, page * PAGE + PAGE);
+  const safePage = Math.min(page, Math.max(0, pageCount - 1));
+  const pageRows = filtered.slice(safePage * PAGE, safePage * PAGE + PAGE);
   const [error, setError] = useState("");
   const onlinePeers = peers.filter((peer) => peer.online);
+
+  useEffect(() => {
+    if (page !== safePage) setPage(safePage);
+  }, [page, safePage]);
 
   async function reload() {
     const result = await api<{ sessions: TermBotHistorySummary[] }>("/api/termbot/sessions");
@@ -81,32 +92,40 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
       const result = await api<{ session: TermBotHistoryRecord | null }>(`/api/termbot/sessions/${encodeURIComponent(row.id)}`);
       if (!result.session) throw new Error(t("找不到 termBot 记录"));
       setSelected(result.session);
+      setVisibleCounts((current) => ({ ...current, [result.session!.id]: visibleMessageCount(result.session!.messages as TermBotMessage[]) }));
       const peer = peers.find((item) => item.serverId === result.session?.peerId);
       const nextPeerId = peer?.online ? peer.serverId : onlinePeers[0]?.serverId || "";
       setRestorePeerId(nextPeerId);
-      setRestoreCwd((peer?.online ? peer.fsHome : onlinePeers[0]?.fsHome) || result.session.cwd || "");
+      setRestoreCwd((peer?.online ? result.session.cwd || peer.fsHome : onlinePeers[0]?.fsHome) || result.session.cwd || "");
     } catch (failure) { setError(errorMessage(failure)); }
   }
 
   async function confirmReconnect() {
     if (!intent) return;
     setError("");
+    const peerId = intent.sameDevice ? intent.record.peerId : restorePeerId;
+    const cwd = intent.sameDevice ? intent.record.cwd : restoreCwd.trim();
+    if (!peerId || !peers.find((peer) => peer.serverId === peerId && peer.online)) {
+      const err = new Error(t("所选设备当前离线"));
+      setError(errorMessage(err));
+      throw err;
+    }
     const skipped = skipPendingCommands(intent.record);
-    const save = async (peerId: string, sessionId: string, cwd: string, reconnectedAt = false) => api<{ id: string }>("/api/termbot/sessions", "PUT", {
-      id: intent.record.id, peerId, sessionId, cwd, messages: skipped.messages, cards: skipped.cards, reconnectedAt,
-    });
     try {
-      await save(intent.record.peerId, intent.record.sessionId, intent.record.cwd);
-      const peerId = intent.sameDevice ? intent.record.peerId : intent.peerId;
-      const cwd = intent.sameDevice ? intent.record.cwd : intent.cwd;
-      if (!peerId || !peers.find((peer) => peer.serverId === peerId && peer.online)) throw new Error(t("所选设备当前离线"));
       const sessionId = onStartTerminal(peerId, cwd);
-      try { await save(peerId, sessionId, cwd, true); }
-      catch (failure) { onStopTerminal(sessionId); throw failure; }
+      try {
+        await api<{ id: string }>("/api/termbot/sessions", "PUT", {
+          id: intent.record.id, peerId, sessionId, cwd, messages: skipped.messages, cards: skipped.cards, reconnectedAt: true,
+        });
+      } catch (failure) {
+        onStopTerminal(sessionId);
+        throw failure;
+      }
       onOpenSession(sessionId, peerId, cwd);
       setSelected(undefined);
       setIntent(undefined);
-      await reload();
+      onClose();
+      void reload().catch(() => {});
     } catch (failure) { setError(errorMessage(failure)); throw failure; }
   }
 
@@ -116,11 +135,10 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
     : t("未知");
 
   return <>
-    <Modal open={open} onCancel={onClose} className="mesh-termbot-history-modal" title={<Flexbox horizontal align="center" gap={8}><History size={17} />{t("termBot 历史")}</Flexbox>} width="min(100vw - 2rem, 64rem)" footer={null}>
+    <Modal open={open} onCancel={onClose} className="mesh-termbot-history-modal" title={<Flexbox horizontal align="center" gap={8}><History size={17} />{t("termBot 历史")}<HelpTip label={t("termBot 历史")} help={t("在线记录可继续使用原终端；失联记录可查看、删除或恢复。")} /></Flexbox>} width="min(100vw - 2rem, 64rem)" footer={null}>
       <Flexbox gap={12} style={{ height: "min(600px, 90dvh)", minHeight: 0 }}>
         <Feedback inline error={error} />
-        <Flexbox horizontal gap={8} align="center" style={{ flexWrap: "wrap" }}>
-          <Text type="secondary" fontSize={12} style={{ flex: 1 }}>{t("在线记录可继续使用原终端；失联记录可查看、删除或恢复。")}</Text>
+        <Flexbox horizontal gap={8} align="center" justify="flex-end" style={{ flexWrap: "wrap" }}>
           <Button htmlType="button" size="small" variant="outline" icon={<Trash2 size={14} />} disabled={!rows.some((row) => row.status !== "live")} onClick={() => setClearOffline(true)}>{t("清空失联记录")}</Button>
         </Flexbox>
         <div className={`mesh-termbot-history-layout${selected ? " has-detail" : ""}`}>
@@ -130,13 +148,15 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
             {pageRows.map((row) => {
               const live = row.status === "live";
               const current = currentSession(row);
+              const displayCount = visibleCounts[row.id] ?? row.messageCount;
               return <Block key={row.id} variant={selected?.id === row.id ? "filled" : "outlined"} padding={9}>
                 <Flexbox gap={6}>
                   <Flexbox horizontal align="center" justify="space-between" gap={8}>
                     <Text strong fontSize={13} ellipsis>{row.peerAtName ? `@${row.peerAtName}` : t("未知设备")}</Text>
                     <Tag color={live ? "green" : "default"}>{live ? t("在线 · 可继续") : t("已失联 · 只读")}</Tag>
                   </Flexbox>
-                  <Text type="secondary" fontSize={11} ellipsis>{row.cwd || t("未知")} · {t("{{count}} 条消息", { count: row.messageCount })}</Text>
+                  {row.title && <Text fontSize={12.5} ellipsis>{row.title}</Text>}
+                  <Text type="secondary" fontSize={11} ellipsis>{row.cwd || t("未知")} · {t("{{count}} 条消息", { count: displayCount })}</Text>
                   <Flexbox horizontal align="center" gap={5}>
                     <Clock3 size={12} />
                     <Text type="secondary" fontSize={11}>{updatedLabel(row.updatedAt)}</Text>
@@ -154,9 +174,9 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
             })}
             {pageCount > 1 && (
               <Flexbox horizontal align="center" justify="space-between" gap={8} style={{ marginTop: "auto", paddingTop: 4 }}>
-                <Button htmlType="button" size="small" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>{t("上一页")}</Button>
-                <Text type="secondary" fontSize={12}>{page + 1} / {pageCount} · {t("共 {{count}} 条", { count: filtered.length })}</Text>
-                <Button htmlType="button" size="small" variant="outline" disabled={page >= pageCount - 1} onClick={() => setPage(page + 1)}>{t("下一页")}</Button>
+                <Button htmlType="button" size="small" variant="outline" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>{t("上一页")}</Button>
+                <Text type="secondary" fontSize={12}>{safePage + 1} / {pageCount} · {t("共 {{count}} 条", { count: filtered.length })}</Text>
+                <Button htmlType="button" size="small" variant="outline" disabled={safePage >= pageCount - 1} onClick={() => setPage(safePage + 1)}>{t("下一页")}</Button>
               </Flexbox>
             )}
           </div>
@@ -166,7 +186,7 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
                 <button type="button" className="mesh-termbot-history-back" aria-label={t("返回列表")} title={t("返回列表")} onClick={() => setSelected(undefined)}><ChevronLeft size={18} /></button>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <Text strong fontSize={14}>{selected.peerAtName ? `@${selected.peerAtName}` : t("未知设备")}</Text>
-                  <Text type="secondary" fontSize={11} style={{ display: "block" }}>{selected.cwd || t("未知")} · {updatedLabel(selected.updatedAt)}</Text>
+                  <Text type="secondary" fontSize={11} style={{ display: "block" }}>{selected.cwd || t("未知")} · {t("{{count}} 条消息", { count: visibleMessageCount(selected.messages as TermBotMessage[]) })} · {updatedLabel(selected.updatedAt)}</Text>
                 </div>
                 {selected.reconnectedAt > 0 && <Tag color="blue">{t("已重连")}</Tag>}
               </Flexbox>
@@ -178,8 +198,18 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
                   disabled={!peers.find((peer) => peer.serverId === selected.peerId)?.online && !onlinePeers.length}
                   onClick={() => {
                     const original = peers.find((peer) => peer.serverId === selected.peerId);
-                    if (original?.online) setIntent({ record: selected, peerId: selected.peerId, cwd: selected.cwd, sameDevice: true });
-                    else setIntent({ record: selected, peerId: onlinePeers[0].serverId, cwd: onlinePeers[0].fsHome || "", sameDevice: false });
+                    if (original?.online) {
+                      setRestorePeerId(selected.peerId);
+                      setRestoreCwd(selected.cwd || original.fsHome || "");
+                      setIntent({ record: selected, peerId: selected.peerId, cwd: selected.cwd, sameDevice: true });
+                    } else {
+                      const nextPeer = onlinePeers.find((item) => item.serverId === restorePeerId) || onlinePeers[0];
+                      const nextPeerId = nextPeer?.serverId || "";
+                      const nextCwd = restoreCwd || nextPeer?.fsHome || "";
+                      setRestorePeerId(nextPeerId);
+                      setRestoreCwd(nextCwd);
+                      setIntent({ record: selected, peerId: nextPeerId, cwd: nextCwd, sameDevice: false });
+                    }
                   }}>{t("连接终端")}</Button>
                 <Button htmlType="button" variant="outline" danger onClick={() => setIntent({ record: selected, peerId: "__delete__", cwd: "", sameDevice: false })}>{t("删除记录")}</Button>
               </Flexbox>}
@@ -198,11 +228,34 @@ export function TermBotHistoryDialog({ open, peers, sessions, onClose, onOpenSes
       setRows((current) => current.filter((row) => row.id !== intent.record.id));
       setSelected(undefined);
     }} />}
-    {intent?.peerId !== "__delete__" && intent && <ConfirmAction title={intent.sameDevice ? t("重连相同终端") : t("连接新终端")} description={t("将在 @{{name}} 的 {{cwd}} 新建终端并绑定这条历史。旧的待处理命令会标为跳过，不会自动执行。", {
-      name: peers.find((peer) => peer.serverId === (intent.sameDevice ? intent.record.peerId : intent.peerId))?.atName || t("未知设备"),
-      cwd: intent.sameDevice ? intent.record.cwd || t("设备默认目录") : intent.cwd || t("设备默认目录"),
+    {intent?.peerId !== "__delete__" && intent && <ConfirmAction title={intent.sameDevice ? t("重连相同终端") : t("连接新终端")} danger={false} description={t("将在 @{{name}} 的 {{cwd}} 新建终端并绑定这条历史。旧的待处理命令会标为跳过，不会自动执行。", {
+      name: peers.find((peer) => peer.serverId === (intent.sameDevice ? intent.record.peerId : restorePeerId))?.atName || t("未知设备"),
+      cwd: (intent.sameDevice ? intent.record.cwd : restoreCwd.trim()) || t("设备默认目录"),
     })} label={t("确认并连接")} onClose={() => setIntent(undefined)} action={confirmReconnect}>
-      {!intent.sameDevice && <Text type="secondary" fontSize={12}>{t("设备")}: @{peers.find((peer) => peer.serverId === intent.peerId)?.atName || t("未选择")}</Text>}
+      {!intent.sameDevice && (
+        <div className="mesh-termbot-history-restore-fields">
+          <Field label={t("目标设备")}>
+            <Choice
+              label={t("目标设备")}
+              value={restorePeerId}
+              placeholder={t("选择设备")}
+              options={onlinePeers.map((peer) => ({ value: peer.serverId, label: `@${peer.atName}` }))}
+              onChange={(nextId) => {
+                setRestorePeerId(nextId);
+                const nextPeer = onlinePeers.find((item) => item.serverId === nextId);
+                setRestoreCwd(nextPeer?.fsHome || "");
+              }}
+            />
+          </Field>
+          <Field label={t("工作目录")}>
+            <Input
+              value={restoreCwd}
+              placeholder={t("设备默认目录")}
+              onChange={(event) => setRestoreCwd(event.target.value)}
+            />
+          </Field>
+        </div>
+      )}
     </ConfirmAction>}
   </>;
 }

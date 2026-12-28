@@ -14,13 +14,13 @@ export function transferNotifyPermission(): NotificationPermission | "unsupporte
   return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
 }
 /* 首次传输时引导授权一次；已问过/已决定/开关关闭则不再弹。 */
-export function maybeAskTransferNotify() {
-  if (!transferNotifyEnabled() || transferNotifyPermission() !== "default") return;
+export function maybeAskTransferNotify(): Promise<NotificationPermission | "unsupported"> {
+  if (!transferNotifyEnabled() || transferNotifyPermission() !== "default") return Promise.resolve(transferNotifyPermission());
   try {
-    if (localStorage.getItem(ASKED_KEY)) return;
+    if (localStorage.getItem(ASKED_KEY)) return Promise.resolve(transferNotifyPermission());
     localStorage.setItem(ASKED_KEY, "1");
-  } catch { return; }
-  void Notification.requestPermission().catch(() => {});
+  } catch { return Promise.resolve(transferNotifyPermission()); }
+  return Notification.requestPermission().catch(() => transferNotifyPermission());
 }
 export function requestTransferNotify() {
   if (transferNotifyPermission() !== "default") return Promise.resolve(transferNotifyPermission());

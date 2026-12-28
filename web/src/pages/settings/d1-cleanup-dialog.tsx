@@ -1,8 +1,8 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Flexbox, Text } from "@lobehub/ui";
+import { Button, Checkbox, Flexbox, Text } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
-import { ConfirmAction } from "@/components/form-tools";
+import { ConfirmAction, HelpTip } from "@/components/form-tools";
 import { Feedback } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
 import { api } from "@/lib/api";
@@ -36,8 +36,18 @@ export function D1CleanupDialog({ onClose, onChanged }: { onClose: () => void; o
   }
 
   async function execute(selections: Record<string, string>, confirmAllMessages = false) {
+    setResult(undefined);
+    if (confirmAllMessages) {
+      action.setError("");
+      const response = await api<{ report: Entry; history: Entry[] }>("/api/d1/cleanup", "POST", { selections, confirmAllMessages: true });
+      setResult(response.report);
+      setHistory(response.history);
+      overview.reload();
+      onChanged();
+      return;
+    }
     await action.perform(async () => {
-      const response = await api<{ report: Entry; history: Entry[] }>("/api/d1/cleanup", "POST", { selections, confirmAllMessages });
+      const response = await api<{ report: Entry; history: Entry[] }>("/api/d1/cleanup", "POST", { selections, confirmAllMessages: false });
       setResult(response.report);
       setHistory(response.history);
       overview.reload();
@@ -53,30 +63,51 @@ export function D1CleanupDialog({ onClose, onChanged }: { onClose: () => void; o
 
   return (
     <>
-      <Modal open={!confirm} title={t("立即清理")} width="min(100vw - 2rem, 47rem)" footer={null} onCancel={() => { if (!action.busy) onClose(); }}>
+      <Modal open={!confirm} title={(
+        <Flexbox horizontal align="center" gap={6}>
+          <span>{t("立即清理")}</span>
+          <HelpTip label={t("立即清理")} help={t("每次清理一批记录，可再次执行。运行仍有完整工具输出时，选中工具输出后可一并清理。")} />
+        </Flexbox>
+      )} width="min(100vw - 2rem, 47rem)" footer={null} onCancel={() => { if (!action.busy) onClose(); }}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={13}>{t("每次清理一批记录，可再次执行。运行仍有完整工具输出时，选中工具输出后可一并清理。")}</Text>
           <Flexbox gap={10} style={{ maxHeight: "55dvh", overflowY: "auto" }}>
             {items.map(({ key, label, count }) => {
               const cap = overview.data?.countLimit ?? 0;
               const amount = count === null ? "" : number.format(Math.min(count, cap)) + (count > cap ? "+" : "");
               const visibleCount = count === null ? t("数量暂不可用") : key === "runs"
                 ? t("{{amount}} 个终态运行", { amount }) : t("{{amount}} 行", { amount });
+              const selectedRange = ranges[key] ?? "month";
               return (
-                <Flexbox key={key} gap={4}>
-                  <label>
-                    <input type="checkbox" disabled={action.busy} checked={checked[key] ?? false}
-                      onChange={(event) => setChecked({ ...checked, [key]: event.target.checked })} />
-                    {` ${t(label)} · ${visibleCount}`}
-                  </label>
-                  <Flexbox horizontal role="radiogroup" aria-label={t(label)} gap={10} style={{ flexWrap: "wrap", paddingInlineStart: 18 }}>
-                    {overview.data?.ranges.map((range) => (
-                      <label key={range.key}>
-                        <input type="radio" name={`${prefix}-${key}`} value={range.key} disabled={action.busy}
-                          checked={(ranges[key] ?? "month") === range.key} onChange={() => setRanges({ ...ranges, [key]: range.key })} />
-                        {` ${t(range.label)}`}
-                      </label>
-                    ))}
+                <Flexbox key={key} gap={6}>
+                  <Flexbox horizontal align="center" gap={8}>
+                    <Checkbox
+                      id={`${prefix}-check-${key}`}
+                      disabled={action.busy}
+                      checked={checked[key] ?? false}
+                      onChange={(next) => setChecked({ ...checked, [key]: next })}
+                    />
+                    <label htmlFor={`${prefix}-check-${key}`} style={{ cursor: action.busy ? "default" : "pointer", fontSize: 14 }}>
+                      {t(label)} · <Text type="secondary" fontSize={13}>{visibleCount}</Text>
+                    </label>
+                  </Flexbox>
+                  <Flexbox horizontal role="radiogroup" aria-label={t(label)} gap={6} style={{ flexWrap: "wrap", paddingInlineStart: 24 }}>
+                    {overview.data?.ranges.map((range) => {
+                      const activeRange = selectedRange === range.key;
+                      return (
+                        <Button
+                          key={range.key}
+                          htmlType="button"
+                          role="radio"
+                          aria-checked={activeRange}
+                          size="small"
+                          variant={activeRange ? "primary" : "outline"}
+                          disabled={action.busy}
+                          onClick={() => setRanges({ ...ranges, [key]: range.key })}
+                        >
+                          {t(range.label)}
+                        </Button>
+                      );
+                    })}
                   </Flexbox>
                 </Flexbox>
               );

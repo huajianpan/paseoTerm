@@ -228,10 +228,11 @@ export function hintPathCandidates(query: HintPathQuery, entries: HintPathEntry[
     if (seen.has(key)) continue;
     seen.add(key);
     const directory = entry.kind === "directory";
-    const nameSuffix = entry.name.slice(query.namePrefix.length);
+    const rawSuffix = entry.name.slice(query.namePrefix.length);
+    const nameSuffix = query.separator === "/" ? rawSuffix.replace(/([ \t()[\]{}&;|<>'"$`\\])/g, "\\$1") : rawSuffix;
     let insert = nameSuffix;
     if (query.bareTilde) insert = query.separator + insert;
-    else if (!directory && !nameSuffix) continue;
+    else if (!directory && !rawSuffix) continue;
     if (directory) insert += query.separator;
     candidates.push({ text: query.line + insert, insert, kind: directory ? "目录" : "文件" });
     if (candidates.length >= 64) break;

@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen } from "lucide-react";
 import { ActionIcon, Button, Checkbox, Flexbox, Input, Text } from "@lobehub/ui";
+import { HelpTip } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
 import { Feedback, Pager } from "@/components/page-tools";
@@ -55,9 +56,11 @@ export function NameDialog({ title, description, initial = "", label, confirm, o
     >
       <form id="name-dialog-form" onSubmit={submit}>
         <Flexbox gap={12}>
-          {description && <Text type="secondary" fontSize={14}>{description}</Text>}
           <Flexbox gap={6}>
-            <label htmlFor={id} style={{ fontSize: 14, fontWeight: 500 }}>{label ?? t("名称")}</label>
+            <Flexbox horizontal align="center" gap={6}>
+              <label htmlFor={id} style={{ fontSize: 14, fontWeight: 500 }}>{label ?? t("名称")}</label>
+              {description && <HelpTip label={label ?? t("名称")} help={description} />}
+            </Flexbox>
             <Input id={id} autoFocus value={value} maxLength={255} disabled={busy} onChange={(event) => setValue(event.target.value)} />
           </Flexbox>
           <Feedback inline error={error} />
@@ -83,14 +86,20 @@ export function SamePeerDestinationDialog({ peer, mode, count, initialPath, root
     event.preventDefault();
     const target = path.trim();
     if (!isAbsolutePath(target, peer)) { setError(t("请输入目标设备上的绝对目录")); return; }
-    setError(""); onSubmit(target);
+    const sep = separator(peer, target);
+    setError(""); onSubmit(normalizePath(target, sep));
   }
 
   return (
     <Modal
       open
       onCancel={onClose}
-      title={mode === "cut" ? t("移动到…") : t("复制到…")}
+      title={(
+        <Flexbox horizontal align="center" gap={6}>
+          <span>{mode === "cut" ? t("移动到…") : t("复制到…")}</span>
+          <HelpTip label={t("目标目录")} help={t("选择 @{{name}} 上的目标目录（{{count}} 项）。", { name: peer.atName, count })} />
+        </Flexbox>
+      )}
       footer={(
         <>
           <Button htmlType="button" variant="outline" onClick={onClose}>{t("取消")}</Button>
@@ -100,7 +109,6 @@ export function SamePeerDestinationDialog({ peer, mode, count, initialPath, root
     >
       <form id="same-peer-dest-form" onSubmit={submit}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={14}>{t("选择 @{{name}} 上的目标目录（{{count}} 项）。", { name: peer.atName, count })}</Text>
           <Flexbox gap={6}>
             <label htmlFor={id} style={{ fontSize: 14, fontWeight: 500 }}>{t("目标目录")}</label>
             <Input id={id} value={path} onChange={(event) => setPath(event.target.value)} placeholder={t("绝对路径")} autoComplete="off" />
@@ -188,11 +196,18 @@ export function CrossPeerDestinationDialog({ source, mode, items, preferred, row
     setError(""); onSubmit(targets);
   }
 
+  const crossHelp = `${t("来自 @{{name}} 的 {{count}} 项。勾选目标并填写绝对目录。", { name: source.atName, count: items.length })}${mode === "cut" ? t("全部写入成功后才会删除源。") : t("旧通道写入设备配置的传输目录。")}`;
+
   return (
     <Modal
       open
       onCancel={onClose}
-      title={mode === "cut" ? t("跨设备剪切") : t("复制到其他设备")}
+      title={(
+        <Flexbox horizontal align="center" gap={6}>
+          <span>{mode === "cut" ? t("跨设备剪切") : t("复制到其他设备")}</span>
+          <HelpTip label={mode === "cut" ? t("跨设备剪切") : t("复制到其他设备")} help={crossHelp} />
+        </Flexbox>
+      )}
       width="min(100vw - 2rem, 42rem)"
       footer={(
         <>
@@ -203,7 +218,6 @@ export function CrossPeerDestinationDialog({ source, mode, items, preferred, row
     >
       <form id="cross-peer-dest-form" onSubmit={submit}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={14}>{t("来自 @{{name}} 的 {{count}} 项。勾选目标并填写绝对目录。", { name: source.atName, count: items.length })}{mode === "cut" ? t("全部写入成功后才会删除源。") : t("旧通道写入设备配置的传输目录。")}</Text>
           {!rows.length && <Text type="secondary" fontSize={14}>{t("暂无其他设备")}</Text>}
           {visible.map((peer) => {
             const useDirect = direct(peer);
@@ -222,7 +236,7 @@ export function CrossPeerDestinationDialog({ source, mode, items, preferred, row
                   {usable && !useDirect && paths[peer.serverId] !== peer.fsRoot && <Button htmlType="button" variant="outline" size="small" onClick={() => setPaths((current) => ({ ...current, [peer.serverId]: peer.fsRoot || "" }))}>{t("使用传输目录")}</Button>}
                 </Flexbox>
                 {browse === peer.serverId && root && <div style={{ maxHeight: "32dvh", overflowY: "auto" }}><FileTree roots={[{ peer, paths: [root] }]} cache={cache} selected={{ peerId: peer.serverId, path: paths[peer.serverId] ?? "" }} onOpen={(_peerId, next) => setPaths((current) => ({ ...current, [peer.serverId]: next }))} load={load} /></div>}
-                {browse === peer.serverId && !root && <Text type="secondary" fontSize={12}>{t("正在读取 @{{name}} 的主目录…", { name: peer.atName })}</Text>}
+                {browse === peer.serverId && !root && resolving === peer.serverId && <Text type="secondary" fontSize={12}>{t("正在读取 @{{name}} 的主目录…", { name: peer.atName })}</Text>}
               </Flexbox>
             );
           })}

@@ -43,12 +43,23 @@ export function termBotStorageKey(peerId: string, sessionId: string) {
   return TERMBOT_HISTORY_PREFIX + encodeURIComponent(`${peerId}:${sessionId}`);
 }
 
+export function sliceAlignedMessages(messages: TermBotMessage[], maxCount: number): TermBotMessage[] {
+  if (!messages.length || maxCount <= 0) return [];
+  const start = Math.max(0, messages.length - maxCount);
+  let index = start;
+  while (index < messages.length && messages[index].role !== "user") index += 1;
+  if (index < messages.length) return messages.slice(index);
+  let fallback = start - 1;
+  while (fallback >= 0 && messages[fallback].role !== "user") fallback -= 1;
+  return fallback >= 0 ? messages.slice(fallback, fallback + maxCount) : [];
+}
+
 export function loadTermBotState(key: string): TermBotStoredState {
   try {
     const value = JSON.parse(localStorage.getItem(key) || "null");
     return {
-      messages: Array.isArray(value?.messages) ? value.messages.slice(-48) : [],
-      cards: Array.isArray(value?.cards) ? value.cards.slice(-48) : [],
+      messages: Array.isArray(value?.messages) ? sliceAlignedMessages(value.messages as TermBotMessage[], 200) : [],
+      cards: Array.isArray(value?.cards) ? value.cards.slice(-200) : [],
     };
   } catch { return { messages: [], cards: [] }; }
 }
@@ -65,7 +76,7 @@ export async function migrateLegacyTermBotHistory() {
     const encoded = key.slice(TERMBOT_HISTORY_PREFIX.length);
     let identity: string;
     try { identity = decodeURIComponent(encoded); } catch { failed += 1; continue; }
-    const split = identity.indexOf(":");
+    const split = identity.lastIndexOf(":");
     if (split <= 0 || split >= identity.length - 1) { failed += 1; continue; }
     const peerId = identity.slice(0, split);
     const sessionId = identity.slice(split + 1);

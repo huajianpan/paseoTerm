@@ -14,7 +14,7 @@ export function PageHeading({ title, children, compact }: { title: string; child
   );
 }
 
-export function Feedback({ error, message, onClose, inline = false, placement, style }: {
+export function Feedback({ error, message, onClose, inline = false, closable = true, placement, style }: {
   error?: string; message?: UiMessage; onClose?: () => void;
   // Toast 位置；缺省跟随全局 ToastHost（右上角），终端页传 "top" 中上方。
   placement?: ToastPosition;
@@ -24,6 +24,8 @@ export function Feedback({ error, message, onClose, inline = false, placement, s
   // inline 仅用于常驻状态（加载中、资源加载失败、表单/弹窗内上下文错误）；
   // 一次性操作结果默认走 Toast 浮层，不占布局流（用户 2026-12-24）。
   inline?: boolean;
+  // inline 常驻忙碌提示可传 closable={false} 避免被误关闭。
+  closable?: boolean;
 }) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState<string | undefined>(undefined);
@@ -36,7 +38,10 @@ export function Feedback({ error, message, onClose, inline = false, placement, s
   onCloseRef.current = onClose;
   useEffect(() => { setDismissed(undefined); }, [text]);
   useEffect(() => {
-    if (inline || !text) return;
+    if (inline || !text) {
+      toasted.current = {};
+      return;
+    }
     if (error ? toasted.current.error === error : toasted.current.message === message) return;
     toasted.current = error ? { error } : { message };
     const options = {
@@ -47,15 +52,18 @@ export function Feedback({ error, message, onClose, inline = false, placement, s
       placement,
       // 相同文案多处引用时刷新同一条，而不是堆叠副本
       id: `mesh-feedback-${placement || "default"}-${error ? "error" : "info"}-${text}`,
-      onClose: () => onCloseRef.current?.(),
+      onClose: () => {
+        toasted.current = {};
+        onCloseRef.current?.();
+      },
     };
     if (error) toast.error(options); else toast.info(options);
   }, [error, inline, message, placement, text]);
   if (inline) {
     if (!text || dismissed === text) return null;
     const close = () => { setDismissed(text); onClose?.(); };
-    if (error) return <div className="mesh-feedback" style={style}><Alert type="error" title={error} showIcon closable onClose={close} /></div>;
-    return <div className="mesh-feedback" style={style}><Alert type="info" title={messageText} showIcon closable onClose={close} /></div>;
+    if (error) return <div className="mesh-feedback" style={style}><Alert type="error" title={error} showIcon closable={closable} onClose={closable ? close : undefined} /></div>;
+    return <div className="mesh-feedback" style={style}><Alert type="info" title={messageText} showIcon closable={closable} onClose={closable ? close : undefined} /></div>;
   }
   return null;
 }

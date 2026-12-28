@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Block, Button, Flexbox, Tag, Text, TextArea } from "@lobehub/ui";
-import { ConfirmAction, Field } from "@/components/form-tools";
+import { ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { MarkdownPreview, MarkdownViewToggle, type MarkdownView } from "@/components/markdown";
 import { Feedback, timestamp } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
@@ -27,6 +27,7 @@ export function AgentDocumentsPanel() {
   const result = useAction();
   const [editing, setEditing] = useState("");
   const [draft, setDraft] = useState("");
+  const [pendingSwitch, setPendingSwitch] = useState<AgentDocument>();
   const [resetting, setResetting] = useState<AgentDocument>();
   const [platform, setPlatform] = useState("");
   const [platformError, setPlatformError] = useState("");
@@ -36,6 +37,7 @@ export function AgentDocumentsPanel() {
   const documents = resource.data?.documents ?? [];
   const editingDocument = documents.find((document) => document.key === editing);
   const draftLength = Array.from(draft).length;
+  const dirty = !!editingDocument && draft !== editingDocument.content;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -49,11 +51,19 @@ export function AgentDocumentsPanel() {
     return () => controller.abort();
   }, []);
 
-  function beginEdit(document: AgentDocument) {
+  function openEdit(document: AgentDocument) {
     setEditing(document.key);
     setDraft(document.content);
     result.setError("");
     result.setMessage("");
+  }
+
+  function beginEdit(document: AgentDocument) {
+    if (dirty && editing !== document.key) {
+      setPendingSwitch(document);
+      return;
+    }
+    openEdit(document);
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -69,12 +79,13 @@ export function AgentDocumentsPanel() {
 
   return (
     <Flexbox gap={12}>
-      <Text type="secondary" fontSize={14}>
-        {t("查看和编辑云端 Agent 的常驻文档；保存后对之后的新运行生效，清空内容后该节不注入。")}
-      </Text>
+      <Flexbox horizontal align="center" gap={6}>
+        <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{t("Agent 文档")}</Text>
+        <HelpTip label={t("Agent 文档")} help={t("查看和编辑云端 Agent 的常驻文档；保存后对之后的新运行生效，清空内容后该节不注入。")} />
+      </Flexbox>
       <Feedback inline error={resource.error} />
       <Feedback error={result.error} message={result.message} />
-      {!documents.length && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("暂无 Agent 文档")}</Text>}
+      {!documents.length && !resource.error && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("暂无 Agent 文档")}</Text>}
       {documents.map((document) => {
         const view = documentViews[document.key] ?? "source";
         return (
@@ -143,12 +154,14 @@ export function AgentDocumentsPanel() {
           <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
             <Text as="h2" fontSize={16} strong style={{ margin: 0 }}>{t("平台规程（只读）")}</Text>
             <Tag>{t("只读")}</Tag>
+            <HelpTip
+              label={t("平台规程（只读）")}
+              help={`${t("展示云端 Agent 实际收到的平台操作规程原文，直接从服务端加载。")} ${t("平台规程不可编辑；可编辑的是上方 AGENTS.md、IDENTITY.md 与 MEMORY.md 记忆条目。")}`}
+            />
             <div style={{ marginLeft: "auto" }}>
               <MarkdownViewToggle value={platformView} onChange={setPlatformView} label={t("平台规程视图")} />
             </div>
           </Flexbox>
-          <Text type="secondary" fontSize={14}>{t("展示云端 Agent 实际收到的平台操作规程原文，直接从服务端加载。")}</Text>
-          <Text type="secondary" fontSize={12}>{t("平台规程不可编辑；可编辑的是上方 AGENTS.md、IDENTITY.md 与 MEMORY.md 记忆条目。")}</Text>
           {platformLoading && <Text type="secondary" fontSize={14}>{t("正在加载平台规程…")}</Text>}
           <Feedback inline error={platformError} />
           {!platformLoading && !platformError && (
@@ -163,6 +176,15 @@ export function AgentDocumentsPanel() {
           )}
         </Flexbox>
       </Block>
+      {pendingSwitch && (
+        <ConfirmAction
+          title={t("放弃未保存的修改？")}
+          description={t("「{{current}}」有未保存的编辑内容，切换到「{{next}}」将丢失当前修改。", { current: editingDocument?.label ?? editing, next: pendingSwitch.label })}
+          label={t("放弃并切换")}
+          onClose={() => setPendingSwitch(undefined)}
+          action={async () => { openEdit(pendingSwitch); }}
+        />
+      )}
       {resetting && <ConfirmAction
         title={t("重置「{{name}}」？", { name: resetting.label })}
         description={t("将清除自定义内容并恢复内置默认模板。之后的新运行会使用默认内容。")}

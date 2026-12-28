@@ -6,9 +6,10 @@ import type { Peer, PeerChannel } from "@/hooks/use-peers";
 // "online"/"offline" are the adapter-only / nothing-online states.
 export type PeerOnlineState = string;
 
-// SSH-only = has an SSH channel but no enabled Paseo channel (legacy
-// adapter peers have no channels and count as Paseo-capable). Paseo-only
-// features (service tunnel entries, preview hash) hide/disable for these.
+// SSH-only = has an SSH channel but no enabled Paseo or Kettu channel
+// (legacy adapter peers have no channels and count as Paseo-capable).
+// SSH-only devices have no tunnel/forwarding channel, so service tunnel
+// entries hide/disable for them; Kettu devices support core:forward.
 export function isSshOnlyPeer(peer?: Pick<Peer, "kind" | "channels" | "cloud"> | null): boolean {
   if (!peer) return false;
   if (peer.channels?.paseo?.enabled) return false;

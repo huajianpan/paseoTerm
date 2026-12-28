@@ -33,15 +33,36 @@ export function useResource<Data>(path: string | null) {
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState<UiMessage>("");
+  const [message, setMessageState] = useState<UiMessage>("");
+  const inFlight = useRef(0);
+  const latestSeq = useRef(0);
+  const messageSeq = useRef(0);
 
-  async function perform(operation: () => Promise<void>, success: UiMessage = "") {
+  const setMessage = useCallback((value: UiMessage) => {
+    messageSeq.current = latestSeq.current;
+    setMessageState(value);
+  }, []);
+
+  const perform = useCallback(async (operation: () => Promise<void>, success: UiMessage = "") => {
+    const callSeq = ++latestSeq.current;
+    inFlight.current += 1;
     setBusy(true);
     setError("");
-    setMessage("");
-    try { await operation(); if (success) setMessage(success); return true; }
-    catch (failure) { setError(errorMessage(failure)); return false; }
-    finally { setBusy(false); }
-  }
+    setMessageState("");
+    try {
+      await operation();
+      if (latestSeq.current === callSeq && success && messageSeq.current !== callSeq) {
+        setMessageState(success);
+      }
+      return true;
+    } catch (failure) {
+      if (latestSeq.current === callSeq) setError(errorMessage(failure));
+      return false;
+    } finally {
+      inFlight.current = Math.max(0, inFlight.current - 1);
+      if (inFlight.current === 0) setBusy(false);
+    }
+  }, []);
+
   return { busy, error, message, perform, setError, setMessage };
 }

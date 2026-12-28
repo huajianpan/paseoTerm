@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import i18n from "@/lib/i18n";
 import { BUILTIN_HINT_SET_IDS, AI_CLI_COMMANDS, BUILTIN_HINT_SETS, type TerminalHintPlatform } from "@/lib/term-dict";
 import type { HintCatalog, HintSlimFlag, HintSlimNode } from "@/lib/hint-engine";
 
@@ -91,12 +92,12 @@ function cleanDescriptions(value: unknown): Record<string, string> {
 }
 
 function normalizeFlag(value: unknown): HintSlimFlag {
-  if (!record(value)) throw new Error("参数必须是对象");
+  if (!record(value)) throw new Error(i18n.t("参数必须是对象"));
   const long = cleanText(value.l, 80).replace(/^--/, "");
   const short = cleanText(value.s, 8).replace(/^-/, "");
-  if (!long && !short) throw new Error("参数至少需要长名或短名");
-  if (long && !/^[A-Za-z0-9?][A-Za-z0-9_.-]*$/.test(long)) throw new Error(`参数长名无效：${long}`);
-  if (short && !/^[A-Za-z0-9?]$/.test(short)) throw new Error(`参数短名无效：${short}`);
+  if (!long && !short) throw new Error(i18n.t("参数至少需要长名或短名"));
+  if (long && !/^[A-Za-z0-9?][A-Za-z0-9_.-]*$/.test(long)) throw new Error(i18n.t("参数长名无效：{{name}}", { name: long }));
+  if (short && !/^[A-Za-z0-9?]$/.test(short)) throw new Error(i18n.t("参数短名无效：{{name}}", { name: short }));
   const flag: HintSlimFlag = {};
   if (long) flag.l = long;
   if (short) flag.s = short;
@@ -106,7 +107,7 @@ function normalizeFlag(value: unknown): HintSlimFlag {
   const desc = cleanText(value.d, 300);
   if (desc) flag.d = desc;
   if (Array.isArray(value.vs) && value.vs.length) {
-    if (value.vs.length > MAX_HINT_CATALOG_VALUES) throw new Error(`单个参数最多 ${MAX_HINT_CATALOG_VALUES} 个可选值`);
+    if (value.vs.length > MAX_HINT_CATALOG_VALUES) throw new Error(i18n.t("单个参数最多 {{max}} 个可选值", { max: MAX_HINT_CATALOG_VALUES }));
     const seen = new Set<string>();
     flag.vs = [];
     for (const item of value.vs) {
@@ -124,7 +125,7 @@ function normalizeFlag(value: unknown): HintSlimFlag {
 
 function normalizeFlagList(value: unknown): HintSlimFlag[] {
   if (!Array.isArray(value) || !value.length) return [];
-  if (value.length > MAX_HINT_CATALOG_FLAGS) throw new Error(`单个命令最多 ${MAX_HINT_CATALOG_FLAGS} 个参数`);
+  if (value.length > MAX_HINT_CATALOG_FLAGS) throw new Error(i18n.t("单个命令最多 {{max}} 个参数", { max: MAX_HINT_CATALOG_FLAGS }));
   const seen = new Set<string>();
   const flags: HintSlimFlag[] = [];
   for (const item of value) {
@@ -138,12 +139,12 @@ function normalizeFlagList(value: unknown): HintSlimFlag[] {
 }
 
 function normalizeNode(value: unknown, depth: number, state: { nodes: number }): HintSlimNode {
-  if (!record(value)) throw new Error("命令节点必须是对象");
-  if (depth > MAX_HINT_CATALOG_DEPTH) throw new Error(`命令层级最多 ${MAX_HINT_CATALOG_DEPTH} 层`);
+  if (!record(value)) throw new Error(i18n.t("命令节点必须是对象"));
+  if (depth > MAX_HINT_CATALOG_DEPTH) throw new Error(i18n.t("命令层级最多 {{max}} 层", { max: MAX_HINT_CATALOG_DEPTH }));
   const token = cleanText(value.t, 80);
-  if (!validToken(token)) throw new Error("命令标识不能为空且不能包含空白");
+  if (!validToken(token)) throw new Error(i18n.t("命令标识不能为空且不能包含空白"));
   state.nodes++;
-  if (state.nodes > MAX_HINT_CATALOG_NODES) throw new Error(`命令节点最多 ${MAX_HINT_CATALOG_NODES} 个`);
+  if (state.nodes > MAX_HINT_CATALOG_NODES) throw new Error(i18n.t("命令节点最多 {{max}} 个", { max: MAX_HINT_CATALOG_NODES }));
   const node: HintSlimNode = { t: token };
   const desc = cleanText(value.d, 500);
   if (desc) node.d = desc;
@@ -161,17 +162,17 @@ function normalizeNode(value: unknown, depth: number, state: { nodes: number }):
   if (persistent.length) node.p = persistent;
   if (flags.length) node.f = flags;
   if (Array.isArray(value.c) && value.c.length) {
-    if (value.c.length > MAX_HINT_CATALOG_ROOTS) throw new Error(`单个命令最多 ${MAX_HINT_CATALOG_ROOTS} 个子命令`);
+    if (value.c.length > MAX_HINT_CATALOG_ROOTS) throw new Error(i18n.t("单个命令最多 {{max}} 个子命令", { max: MAX_HINT_CATALOG_ROOTS }));
     node.c = value.c.map((child) => normalizeNode(child, depth + 1, state));
   }
   return node;
 }
 
 export function normalizeHintCatalog(value: unknown): HintCatalog {
-  if (!record(value)) throw new Error("目录必须是 JSON 对象");
-  if (!Array.isArray(value.commands)) throw new Error("目录缺少 commands 数组");
-  if (value.commands.length > MAX_HINT_CATALOG_ROOTS) throw new Error(`目录最多 ${MAX_HINT_CATALOG_ROOTS} 个根命令`);
-  if (JSON.stringify(value).length > MAX_HINT_CATALOG_CHARS) throw new Error(`目录最多 ${MAX_HINT_CATALOG_CHARS} 字符`);
+  if (!record(value)) throw new Error(i18n.t("目录必须是 JSON 对象"));
+  if (!Array.isArray(value.commands)) throw new Error(i18n.t("目录缺少 commands 数组"));
+  if (value.commands.length > MAX_HINT_CATALOG_ROOTS) throw new Error(i18n.t("目录最多 {{max}} 个根命令", { max: MAX_HINT_CATALOG_ROOTS }));
+  if (JSON.stringify(value).length > MAX_HINT_CATALOG_CHARS) throw new Error(i18n.t("目录最多 {{max}} 字符", { max: MAX_HINT_CATALOG_CHARS }));
   const state = { nodes: 0 };
   const seen = new Set<string>();
   const commands: HintSlimNode[] = [];
@@ -181,7 +182,7 @@ export function normalizeHintCatalog(value: unknown): HintCatalog {
     seen.add(node.t);
     commands.push(node);
   }
-  if (!commands.length) throw new Error("目录至少需要一个命令");
+  if (!commands.length) throw new Error(i18n.t("目录至少需要一个命令"));
   const catalog: HintCatalog = { version: 1, commands };
   const name = cleanName(value.name);
   if (name) catalog.name = name;
@@ -219,7 +220,7 @@ function addFlagToNode(node: HintSlimNode, token: string) {
   const flag: HintSlimFlag = {};
   if (long) flag.l = long;
   if (short) flag.s = short;
-  if (takesValue || VALUE_FLAGS.has(token) || VALUE_FLAGS.has(long ? `--${long}` : short)) flag.v = 1;
+  if (takesValue || VALUE_FLAGS.has(token) || VALUE_FLAGS.has(long ? `--${long}` : `-${short}`)) flag.v = 1;
   list.push(flag);
 }
 
@@ -230,9 +231,9 @@ export function hintCatalogFromCommandLines(commands: string[], descriptions: Re
     if (!tokens.length || tokens[0].startsWith("-") || !validToken(tokens[0])) continue;
     let root = roots.find((node) => node.t === tokens[0]);
     if (!root) {
+      if (roots.length >= MAX_HINT_CATALOG_ROOTS) continue;
       root = { t: tokens[0] };
       roots.push(root);
-      if (roots.length > MAX_HINT_CATALOG_ROOTS) break;
     }
     let node = root;
     let depth = 0;
@@ -289,10 +290,10 @@ export function parseHintCatalogJSON(text: string): { name: string; catalog: Hin
   if (fenced) source = fenced[1].trim();
   const start = source.indexOf("{");
   const end = source.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("没有找到 JSON 对象");
+  if (start < 0 || end <= start) throw new Error(i18n.t("没有找到 JSON 对象"));
   let parsed: unknown;
   try { parsed = JSON.parse(source.slice(start, end + 1)); }
-  catch (error) { throw new Error(error instanceof Error ? error.message : "JSON 解析失败"); }
+  catch (error) { throw new Error(error instanceof Error ? error.message : i18n.t("JSON 解析失败")); }
   const catalog = normalizeHintCatalog(parsed);
   return { name: cleanName(record(parsed) ? parsed.name : ""), catalog };
 }
@@ -390,6 +391,10 @@ export function hintCommandsForPlatform(store: TerminalHintSetsStore, platform: 
     seen.add(command);
     commands.push(command);
   };
+  for (const set of BUILTIN_HINT_SETS) {
+    if (disabled.has(set.id)) continue;
+    if (set.platform === "any" || set.platform === platform) set.commands.forEach(add);
+  }
   for (const set of store.custom) if (set.enabled) set.commands.forEach(add);
   return commands;
 }

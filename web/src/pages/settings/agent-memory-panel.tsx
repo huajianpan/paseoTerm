@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Block, Button, Flexbox, Input, Tag, Text, TextArea } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
-import { ConfirmAction, Field } from "@/components/form-tools";
+import { ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { MarkdownPreview, MarkdownViewToggle, type MarkdownView } from "@/components/markdown";
 import { Feedback, Pager, timestamp } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
@@ -56,12 +56,12 @@ export function AgentMemoryPanel() {
         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
           <Text as="h2" fontSize={16} strong style={{ margin: 0 }}>MEMORY.md</Text>
           <Tag>{t("{{count}} 条记忆", { count: notes.length })}</Tag>
+          <HelpTip label="MEMORY.md" help={t("查看、编辑和删除云端 Agent 保存的记忆。")} />
           <Button htmlType="button" variant="outline" size="small" loading={resource.refreshing} style={{ marginLeft: "auto" }} onClick={resource.reload}>{t("刷新记忆")}</Button>
         </Flexbox>
-        <Text type="secondary" fontSize={14}>{t("查看、编辑和删除云端 Agent 保存的记忆。")}</Text>
         <Feedback inline error={resource.error} />
-        <Feedback error={editAction.error} message={message} />
-        {!notes.length && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("MEMORY.md 暂无记忆；Agent 写入后会显示在这里。")}</Text>}
+        <Feedback error={editing ? undefined : editAction.error} message={message} />
+        {!notes.length && !resource.error && <Text type="secondary" fontSize={14}>{resource.loading ? t("正在读取…") : t("MEMORY.md 暂无记忆；Agent 写入后会显示在这里。")}</Text>}
         {notes.slice(displayed * 20, (displayed + 1) * 20).map((note) => (
           <Block key={note.key} variant="outlined" padding={12}>
             <Flexbox gap={8}>

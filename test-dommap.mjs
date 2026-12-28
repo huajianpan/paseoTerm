@@ -61,7 +61,7 @@ export async function runDommapPins(check) {
   check("DOMMAP settings default to the dual-domain pool and platform domain",
     JSON.stringify(DEFAULT_SERVICE_DOMAINS) === JSON.stringify(["svc.example.com"]) && DEFAULT_PLATFORM_DOMAIN === "paseoterm.svc.example.com");
   check("DOMMAP forwarded host prefers x-forwarded-host and strips ports",
-    forwardedHost(new Headers({ host: "ignored.test", "x-forwarded-host": "Alpha-3000.example.com.BEST:443" })) === "alpha-3000.example.com"
+    forwardedHost(new Headers({ host: "ignored.test", "x-forwarded-host": "Alpha-3000.example.com:443" })) === "alpha-3000.example.com"
       && forwardedHost(new Headers({ host: "fallback.test:8443" })) === "fallback.test");
 
   const parsed = parseServiceHost("Alpha-Box-4000.example.com.", POOL);

@@ -48,15 +48,24 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
     }
 
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let peerTimer: ReturnType<typeof setTimeout>;
-    let pongTimer: ReturnType<typeof setTimeout>;
-    let receivedPong = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let peerTimer: ReturnType<typeof setTimeout> | undefined;
+    let pongTimer: ReturnType<typeof setTimeout> | undefined;
     let backoff = 1000;
+    let consecutiveFailures = 0;
     setStatus("connecting");
 
     function refreshVisiblePeers() {
       if (!document.hidden) refreshPeers();
+    }
+
+    function detachAndClose(socket: WebSocket | null) {
+      if (!socket) return;
+      socket.onopen = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      socket.onmessage = null;
+      try { socket.close(); } catch {}
     }
 
     function ping() {
@@ -68,21 +77,28 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
         return;
       }
       pongTimer = setTimeout(() => {
-        if (stopped || document.hidden || current.current !== socket || !receivedPong) return;
+        if (stopped || document.hidden || current.current !== socket) return;
         setHealthy(false);
         socket.close();
       }, 8000);
     }
 
     function onVisibilityChange() {
+      if (document.hidden) return;
+      kickRef.current?.();
       ping();
+      refreshVisiblePeers();
+    }
+
+    function onOnline() {
+      kickRef.current?.();
       refreshVisiblePeers();
     }
 
     function retry() {
       if (stopped) return;
+      clearTimeout(timer);
       clearTimeout(pongTimer);
-      receivedPong = false;
       setHealthy(false);
       setStatus("reconnecting");
       timer = setTimeout(connect, backoff);
@@ -98,29 +114,58 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
       connect();
     };
 
-    async function connect() {
+    function connect() {
+      if (stopped) return;
+      clearTimeout(timer);
+      clearTimeout(pongTimer);
+      const previous = current.current;
+      current.current = null;
+      detachAndClose(previous);
+
       let socket: WebSocket;
       try {
         const url = new URL("/ws", location.href);
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-        const target = url.href;
-        socket = new WebSocket(target);
+        socket = new WebSocket(url.href);
       } catch {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 3) {
+          consecutiveFailures = 0;
+          refreshVisiblePeers();
+        }
         retry();
         return;
       }
       current.current = socket;
+      let opened = false;
+
       socket.onopen = () => {
-        if (stopped) return;
+        if (stopped || current.current !== socket) return;
+        opened = true;
         backoff = 1000;
+        consecutiveFailures = 0;
         setStatus("connected");
-        setGeneration((previous) => previous + 1);
+        setGeneration((previousGen) => previousGen + 1);
         for (const waiter of [...waiters.current]) waiter(true);
         refreshVisiblePeers();
         ping();
       };
-      socket.onclose = retry;
-      socket.onerror = () => socket.close();
+      socket.onclose = () => {
+        if (stopped || current.current !== socket) return;
+        current.current = null;
+        if (!opened) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 3) {
+            consecutiveFailures = 0;
+            refreshVisiblePeers();
+          }
+        }
+        retry();
+      };
+      socket.onerror = () => {
+        if (stopped || current.current !== socket) return;
+        socket.close();
+      };
       socket.onmessage = (event) => {
         if (stopped || current.current !== socket || typeof event.data !== "string") return;
         let frame: MeshFrame;
@@ -128,7 +173,6 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
         if (typeof frame?.type !== "string") return;
         if (frame.type === "pong") {
           clearTimeout(pongTimer);
-          receivedPong = true;
           setHealthy(true);
           return;
         }
@@ -136,7 +180,9 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
           clearTimeout(peerTimer);
           peerTimer = setTimeout(refreshVisiblePeers, 200);
         }
-        for (const listener of listeners.current) listener(frame);
+        for (const listener of [...listeners.current]) {
+          try { listener(frame); } catch {}
+        }
       };
     }
 
@@ -144,9 +190,11 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
     const sessionPoll = setInterval(refreshVisiblePeers, 60000);
     const heartbeat = setInterval(ping, 30000);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
     return () => {
       stopped = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
       clearInterval(sessionPoll);
       clearInterval(heartbeat);
       clearTimeout(timer);
@@ -156,10 +204,7 @@ export function useMesh(enabled: boolean, refreshPeers: () => void) {
       for (const waiter of [...waiters.current]) waiter(false);
       const socket = current.current;
       current.current = null;
-      if (socket) {
-        socket.onclose = null;
-        socket.close();
-      }
+      detachAndClose(socket);
     };
   }, [enabled, refreshPeers, send]);
 

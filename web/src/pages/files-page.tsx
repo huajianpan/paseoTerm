@@ -1,31 +1,42 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowLeft, ArrowRight, CheckSquare, ChevronDown, Clipboard, Code2, Copy, Download, File, FilePlus2, FileText, Film, Folder, FolderPlus,
-  ArrowRightLeft, HardDrive, Image as ImageIcon, List, ListPlus, Maximize, Minimize, MoreHorizontal, Music, Package, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PenLine, RefreshCw, Search, Square, Terminal, Trash2, Upload, X,
+  ArrowLeft, ArrowRight, ChevronDown, Clipboard, Code2, Copy, Download, Eye, File, FilePlus2, FileText, Film, Folder, FolderPlus,
+  ArrowRightLeft, Image as ImageIcon, List, ListPlus, Maximize, Minimize, MoreHorizontal, Music, Package, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PenLine, RefreshCw, Search, Terminal, Trash2, Upload, X,
 } from "lucide-react";
 import { ActionIcon, Block, Button, Checkbox, DropdownMenu, Flexbox, Input, Switch, Tag, Text, showContextMenu, type ContextMenuItem } from "@lobehub/ui";
 import { Drawer, Modal } from "@/components/page-dialogs";
-import { ConfirmAction } from "@/components/form-tools";
+import { ConfirmAction, HelpTip } from "@/components/form-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
-import { Feedback, PageHeading, Pager, byteSize, timestamp } from "@/components/page-tools";
+import { Feedback, PageHeading, byteSize, timestamp } from "@/components/page-tools";
 import type { Mesh } from "@/hooks/use-mesh";
 import { usePageActive } from "@/hooks/use-page-active";
 import type { Peer } from "@/hooks/use-peers";
 import { useDirectories } from "@/hooks/use-directory";
 import { useResource } from "@/hooks/use-resource";
-import { api, errorMessage } from "@/lib/api";
+import { errorMessage } from "@/lib/api";
 import { saveBlob, uploadFile } from "@/lib/file-transfer";
 import { uiMessage, type UiMessage } from "@/lib/message";
 import { maybeAskTransferNotify, notifyTransfer, requestTransferNotify, setTransferNotifyEnabled, transferNotifyEnabled, transferNotifyPermission } from "@/lib/transfer-notify";
 import {
-  baseName, directoryKey, fileKindOf, fileLimits, fsRequest, joinPath, normalizePath, parentPath,
-  readStream, relativePath, rootPath, separator, type FileEntry, type FileLimits, type FileRef,
+  baseName, directoryKey, fileKindOf, fileLimits, fsRequest, joinPath, legacyCopy, normalizePath, parentPath,
+  readStream, relativePath, rootPath, separator, type FileEntry, type FileLimits, type FileRead, type FileRef,
 } from "@/lib/files";
 import { CrossPeerDestinationDialog, isAbsolutePath, NameDialog, SamePeerDestinationDialog, type CrossTarget, type DestinationMode } from "@/pages/files/file-dialogs";
 import { FileTree } from "@/pages/files/file-tree";
 import { FileViewer, type FileTab } from "@/pages/files/file-viewer";
+
+const ENTRY_WINDOW = 500;
+
+function LazyRowMenu({ getItems, title }: { getItems: () => ContextMenuItem[]; title: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <DropdownMenu placement="bottomRight" open={open} onOpenChange={setOpen} items={open ? getItems() : []}>
+      <ActionIcon icon={MoreHorizontal} size="small" title={title} aria-label={title} />
+    </DropdownMenu>
+  );
+}
 
 type TransferRow = {
   id: string; label: string; title?: string; kind: "upload" | "download" | "copy" | "delete"; done: number; total: number;
@@ -57,21 +68,24 @@ function sameLocation(target: string, file: FileRef, sep: string) {
    Windows 异盘根是盘根、UNC 根是共享根；当前根粘性保留。 */
 function treeRootFor(peer: Peer, cwd: string, home: string, currentRoot = "") {
   const sep = separator(peer, cwd || home);
-  if (!cwd) return home;
-  if (home && within(cwd, home, sep)) return home;
-  if (currentRoot) {
-    if (within(cwd, currentRoot, sep)) return currentRoot;
-    if (within(currentRoot, cwd, sep)) return cwd;
+  const normCwd = cwd ? normalizePath(cwd, sep) : "";
+  const normHome = home ? normalizePath(home, sep) : "";
+  const normCur = currentRoot ? normalizePath(currentRoot, sep) : "";
+  if (!normCwd) return normHome;
+  if (normHome && within(normCwd, normHome, sep)) return normHome;
+  if (normCur) {
+    if (within(normCwd, normCur, sep)) return normCur;
+    if (within(normCur, normCwd, sep)) return normCwd;
   }
   if (sep === "\\") {
-    if (/^[a-zA-Z]:/.test(cwd)) return `${cwd.slice(0, 2)}\\`;
-    if (cwd.startsWith("\\\\")) {
-      const rest = cwd.slice(2).split("\\").filter(Boolean);
+    if (/^[a-zA-Z]:/.test(normCwd)) return `${normCwd.slice(0, 2)}\\`;
+    if (normCwd.startsWith("\\\\")) {
+      const rest = normCwd.slice(2).split("\\").filter(Boolean);
       if (rest.length >= 2) return `\\\\${rest[0]}\\${rest[1]}\\`;
     }
-    return cwd;
+    return normCwd;
   }
-  return cwd;
+  return normCwd;
 }
 function crumbParts(path: string, sep: string) {
   const root = rootPath(path, sep);
@@ -110,7 +124,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const active = usePageActive();
   const navigate = useNavigate();
   const [queryParams, setQueryParams] = useSearchParams();
-  const { cache, load, home: loadHome } = useDirectories(mesh);
+  const { cache, load, home: loadHome, isLoading } = useDirectories(mesh);
   const settings = useResource<{ settings: Record<string, number> }>("/api/llm/settings");
   const limits: FileLimits = fileLimits(settings.data?.settings);
   const [activePeer, setActivePeer] = useState("");
@@ -127,9 +141,12 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState("");
   const [tabs, setTabs] = useState<FileTab[]>([]);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
   const [activeTab, setActiveTab] = useState("");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const [showAllEntries, setShowAllEntries] = useState(false);
   const [history, setHistory] = useState<Record<string, HistoryState>>({});
   const [clipboard, setClipboard] = useState<{ mode: DestinationMode; peerId: string; items: FileRef[]; dir?: string } | null>(null);
   function clipSet(mode: DestinationMode, peerId: string, items: FileRef[], dir?: string) {
@@ -159,6 +176,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     pendingTransfers.current = new Map();
     setTransfers((current) => current.map((row) => pending.has(row.id) ? { ...row, ...pending.get(row.id) } : row));
   }, [active]);
+  const [activeUploads, setActiveUploads] = useState(0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   // 目录加载失败是常驻状态（inline），操作结果走 Toast，两者分开记
@@ -179,8 +197,9 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const [treeFull, setTreeFull] = useState(false);
   const [treeWidth, setTreeWidth] = useState(() => { const value = Number(localStorage.getItem("paseoterm.fm.treeWidth")); return value >= 180 && value <= 560 ? value : 256; });
   const [keysHelp, setKeysHelp] = useState(false);
-  const [askClose, setAskClose] = useState<FileTab | null>(null);
-  const savers = useRef(new Map<string, () => Promise<boolean>>());
+  const [askCloseQueue, setAskCloseQueue] = useState<FileTab[]>([]);
+  const askClose = askCloseQueue[0] ?? null;
+  const [savingClose, setSavingClose] = useState(false);
   const [refreshingDir, setRefreshingDir] = useState(false);
   const retryActions = useRef(new Map<string, () => void>());
   const cancelActions = useRef(new Map<string, () => void>());
@@ -192,6 +211,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const suppressClick = useRef(false);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pressMoved = useRef(false);
+  const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const treePaneRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
   const previewPaneRef = useRef<HTMLDivElement>(null);
@@ -246,6 +266,10 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     const listener = (event: KeyboardEvent) => keyHandler.current(event);
     const pointer = (event: Event) => {
       const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-fm-keep-clip]")) {
+        clipFocus.current = true;
+        return;
+      }
       clipFocus.current = !!target?.closest("[data-fmpath], [data-fmnode]");
     };
     window.addEventListener("keydown", listener);
@@ -259,6 +283,25 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
       window.removeEventListener("focusin", pointer, true);
     };
   }, [active]);
+
+  useEffect(() => {
+    if (!active && !transfersOpen) return;
+    setNotifyOn(transferNotifyEnabled());
+    setNotifyPermission(transferNotifyPermission());
+  }, [active, transfersOpen]);
+
+  const hasUnsaved = tabs.some((item) => item.draft !== undefined);
+  useEffect(() => {
+    if (!hasUnsaved) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [hasUnsaved]);
+
+  useEffect(() => { setShowAllEntries(false); }, [activePeer, cwd, query]);
 
   // 路径输入框与当前目录同步（编辑中不打扰）；输入时按需加载所输父目录供补全
   useEffect(() => { if (!pathFocus) setPathText(cwd); }, [cwd, pathFocus]);
@@ -274,7 +317,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const sep = separator(peer, cwd || home);
   const currentKey = peer ? directoryKey(peer.serverId, cwd) : "";
   const entries = cache[currentKey]?.entries ?? [];
-  const filtered = entries.filter((entry) => !query || entry.name.toLowerCase().includes(query)).slice().sort((a, b) => {
+  const filtered = useMemo(() => entries.filter((entry) => !query || entry.name.toLowerCase().includes(query)).slice().sort((a, b) => {
     const da = isDirectory(a) ? 0 : 1;
     const db = isDirectory(b) ? 0 : 1;
     if (da !== db) return da - db;
@@ -283,9 +326,12 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     else if (sort.key === "size") cmp = (a.size ?? 0) - (b.size ?? 0);
     else cmp = (a.modifiedAt ?? 0) - (b.modifiedAt ?? 0);
     return cmp * sort.dir;
-  });
-  const visible = filtered;
+  }), [entries, query, sort.dir, sort.key]);
+  const truncatedEntries = !showAllEntries && filtered.length > ENTRY_WINDOW;
+  const visible = truncatedEntries ? filtered.slice(0, ENTRY_WINDOW) : filtered;
   const checkedItems = filtered.filter((entry) => selected.has(joinPath(cwd, entry.name, sep)));
+  const selectedFileItems = checkedItems.filter((entry) => !isDirectory(entry));
+  const currentLoading = !!(peer && cwd && isLoading(peer.serverId, cwd));
   const treeRoot = peer ? treeRootFor(peer, cwd, home, treeRoots[peer.serverId] ?? "") : "";
   /* classic fmSyncTreeRoot：cwd 落定后同步粘性根 */
   useEffect(() => {
@@ -296,6 +342,25 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const currentHistory = peer ? history[peer.serverId] : undefined;
   const peerTabs = peer ? tabs.filter((item) => item.file.peerId === peer.serverId) : [];
   const tab = peerTabs.find((item) => item.id === activeTab) ?? peerTabs.at(-1);
+
+  useEffect(() => {
+    if (treeHidden && centerHidden && !peerTabs.length) setCenterHidden(false);
+  }, [treeHidden, centerHidden, peerTabs.length]);
+
+  const visiblePanesCount = Number(!treeHidden) + Number(!centerHidden) + Number(!viewerHidden && peerTabs.length > 0);
+  function toggleTreePane() {
+    if (!treeHidden && visiblePanesCount <= 1) return;
+    setTreeHidden((value) => !value);
+  }
+  function toggleCenterPane() {
+    if (!centerHidden && visiblePanesCount <= 1) return;
+    setCenterHidden((value) => !value);
+  }
+  function toggleViewerPane() {
+    if (!viewerHidden && peerTabs.length > 0 && visiblePanesCount <= 1) return;
+    if (!viewerHidden) setPane("browse");
+    setViewerHidden((value) => !value);
+  }
 
   const refresh = useCallback(async (paths: string[] = [], targetPeer = activePeer) => {
     const unique = [...new Set(paths.filter(Boolean))];
@@ -433,26 +498,70 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     setTabs((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
   }, []);
 
+  const saveTab = useCallback(async (target: FileTab, overrideText?: string): Promise<string | null> => {
+    const latest = tabsRef.current.find((item) => item.id === target.id) ?? target;
+    const data = latest.data;
+    const text = overrideText ?? latest.draft ?? latest.text;
+    if (!data || text == null || data.truncated) return t("文件无法保存");
+    const bytes = new TextEncoder().encode(text).byteLength;
+    if (bytes > limits.edit) return t("内容超过编辑上限 {{size}}", { size: byteSize(limits.edit) });
+    try {
+      const answer = await fsRequest<Partial<FileRead>>(mesh, latest.file.peerId, "write", {
+        path: latest.file.path, content: text, expectedModifiedAt: data.modifiedAt, expectedRevision: data.revision,
+      });
+      setTabs((current) => current.map((item) => item.id === latest.id
+        ? { ...item, text, draft: undefined, data: { ...data, ...answer, size: answer.size ?? bytes } }
+        : item));
+      const owner = peerById(peers, latest.file.peerId);
+      const parent = parentPath(latest.file.path, separator(owner, latest.file.path));
+      void refresh([parent], latest.file.peerId);
+      return null;
+    } catch (failure) {
+      return errorMessage(failure);
+    }
+  }, [limits.edit, mesh, peers, refresh, t]);
+
+  function closeTabs(ids: string[], force = false) {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    const snapshot = tabsRef.current;
+    const toClose = snapshot.filter((item) => idSet.has(item.id));
+    if (!toClose.length) return;
+    const dirty = force ? [] : toClose.filter((item) => item.draft !== undefined);
+    const cleanIds = new Set(toClose.filter((item) => force || item.draft === undefined).map((item) => item.id));
+    if (cleanIds.size) {
+      setTabs((current) => current.filter((item) => !cleanIds.has(item.id)));
+      const currentActiveId = tab?.id ?? activeTab;
+      if (cleanIds.has(currentActiveId)) {
+        const closedActive = toClose.find((item) => item.id === currentActiveId);
+        const ownerId = closedActive?.file.peerId ?? activePeer;
+        const remainingForPeer = snapshot.filter((item) => !cleanIds.has(item.id) && item.file.peerId === ownerId);
+        const next = remainingForPeer.at(-1);
+        setActiveTab(next?.id ?? "");
+        if (!next) setPane("browse");
+      }
+    }
+    if (dirty.length) {
+      setAskCloseQueue((queue) => {
+        const existing = new Set(queue.map((item) => item.id));
+        const added = dirty.filter((item) => !existing.has(item.id));
+        return added.length ? [...queue, ...added] : queue;
+      });
+    }
+  }
+
   function closeTab(id: string, force = false) {
-    const target = tabs.find((item) => item.id === id);
-    if (!target) return;
-    if (target.draft !== undefined && !force) { setAskClose(target); return; }
-    const remaining = tabs.filter((item) => item.id !== id);
-    setTabs(remaining);
-    if (activeTab !== id) return;
-    const next = remaining.filter((item) => item.file.peerId === target.file.peerId).at(-1);
-    setActiveTab(next?.id ?? "");
-    if (!next) setPane("browse");
+    closeTabs([id], force);
   }
 
   function tabMenu(item: FileTab): ContextMenuItem[] {
     const sibs = tabs.filter((entry) => entry.file.peerId === item.file.peerId);
     const idx = sibs.indexOf(item);
     return [
-      { key: "close", label: t("关闭"), onClick: () => closeTab(item.id) },
-      { key: "close-others", label: t("关闭其他标签"), onClick: () => sibs.filter((entry) => entry.id !== item.id).forEach((entry) => closeTab(entry.id)) },
-      { key: "close-left", label: t("关闭左侧标签"), disabled: idx <= 0, onClick: () => sibs.slice(0, idx).forEach((entry) => closeTab(entry.id)) },
-      { key: "close-right", label: t("关闭右侧标签"), disabled: idx >= sibs.length - 1, onClick: () => sibs.slice(idx + 1).forEach((entry) => closeTab(entry.id)) },
+      { key: "close", label: t("关闭"), onClick: () => closeTabs([item.id]) },
+      { key: "close-others", label: t("关闭其他标签"), onClick: () => closeTabs(sibs.filter((entry) => entry.id !== item.id).map((entry) => entry.id)) },
+      { key: "close-left", label: t("关闭左侧标签"), disabled: idx <= 0, onClick: () => closeTabs(sibs.slice(0, idx).map((entry) => entry.id)) },
+      { key: "close-right", label: t("关闭右侧标签"), disabled: idx >= sibs.length - 1, onClick: () => closeTabs(sibs.slice(idx + 1).map((entry) => entry.id)) },
     ];
   }
 
@@ -467,15 +576,14 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     });
   }
 
-  function selectOnly(entry: FileEntry) {
-    if (!peer) return;
-    const path = joinPath(cwd, entry.name, sep);
-    setSelected(new Set([path])); setAnchor(path);
-  }
-
   function toggleAll() {
     if (!filtered.length) return;
-    setSelected((current) => current.size === filtered.length ? new Set() : new Set(filtered.map((entry) => joinPath(cwd, entry.name, sep))));
+    clipFocus.current = true;
+    setSelected((current) =>
+      filtered.every((entry) => current.has(joinPath(cwd, entry.name, sep)))
+        ? new Set()
+        : new Set(filtered.map((entry) => joinPath(cwd, entry.name, sep))),
+    );
   }
 
   function selectedFiles(): FileRef[] {
@@ -491,8 +599,40 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
 
   function addTransfer(row: TransferRow) {
     transferMeta.current.set(row.id, { label: row.label, status: row.status });
-    maybeAskTransferNotify();
-    setTransfers((current) => [row, ...current].slice(0, 12));
+    void maybeAskTransferNotify().then(setNotifyPermission);
+    setTransfers((current) => {
+      const next = [row, ...current];
+      let inactiveCount = 0;
+      const kept: TransferRow[] = [];
+      for (const item of next) {
+        if (item.status === "active") kept.push(item);
+        else if (inactiveCount < 12) { inactiveCount += 1; kept.push(item); }
+        else {
+          transferMeta.current.delete(item.id);
+          pendingTransfers.current.delete(item.id);
+          retryActions.current.delete(item.id);
+          cancelActions.current.delete(item.id);
+          uploads.current.delete(item.id);
+        }
+      }
+      return kept;
+    });
+  }
+  function clearFinishedTransfers() {
+    setTransfers((current) => {
+      const kept: TransferRow[] = [];
+      for (const row of current) {
+        if (row.status === "active") kept.push(row);
+        else {
+          transferMeta.current.delete(row.id);
+          pendingTransfers.current.delete(row.id);
+          retryActions.current.delete(row.id);
+          cancelActions.current.delete(row.id);
+          uploads.current.delete(row.id);
+        }
+      }
+      return kept;
+    });
   }
   // 传输记录显示「源 → 操作 → 目标」：源带设备与完整路径，多项显示首项+等 N 项，title 列全部
   function peerAtLabel(peerId: string) { const owner = peerById(peers, peerId); return owner ? `@${owner.atName}` : peerId; }
@@ -508,8 +648,10 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   function updateTransfer(id: string, changes: Partial<TransferRow>) {
     const meta = transferMeta.current.get(id);
     if (meta && changes.status && changes.status !== meta.status) {
-      if (changes.status === "done") notifyTransfer(t("传输完成"), meta.label);
-      else if (changes.status === "error") notifyTransfer(t("传输失败"), changes.detail ? `${meta.label}\n${changes.detail}` : meta.label);
+      if (document.hidden || !activeRef.current) {
+        if (changes.status === "done") notifyTransfer(t("传输完成"), meta.label);
+        else if (changes.status === "error") notifyTransfer(t("传输失败"), changes.detail ? `${meta.label}\n${changes.detail}` : meta.label);
+      }
       meta.status = changes.status;
     }
     if (!activeRef.current) {
@@ -519,57 +661,81 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     setTransfers((current) => current.map((row) => row.id === id ? { ...row, ...changes } : row));
   }
 
-  async function download(file: FileRef) {
-    if (file.size !== undefined && file.size > limits.stream) { setError(t("文件超过 {{size}} 的流式下载上限", { size: byteSize(limits.stream) })); return; }
+  async function download(file: FileRef): Promise<"done" | "cancelled" | "error"> {
+    if (file.size !== undefined && file.size > limits.stream) {
+      setError(t("文件超过 {{size}} 的流式下载上限", { size: byteSize(limits.stream) }));
+      return "error";
+    }
     const id = `dl-${crypto.randomUUID()}`;
+    const controller = new AbortController();
+    cancelActions.current.set(id, () => controller.abort());
     addTransfer({ id, label: `${peerAtLabel(file.peerId)} ${file.path} → ${t("下载")} → ${t("本机")}`, kind: "download", done: 0, total: file.size ?? 0, status: "active" });
     try {
-      const output = await readStream(mesh, file, limits.stream, { progress: (bytes, size) => updateTransfer(id, { done: bytes, total: size }) });
+      const output = await readStream(mesh, file, limits.stream, {
+        signal: controller.signal,
+        progress: (bytes, size) => updateTransfer(id, { done: bytes, total: size }),
+      });
       saveBlob(output.blob, output.name, output.dispose);
       updateTransfer(id, { status: "done", done: output.blob.size, total: output.blob.size });
-    } catch (failure) { updateTransfer(id, { status: "error", detail: errorMessage(failure) }); setError(errorMessage(failure)); }
+      return "done";
+    } catch (failure) {
+      if (controller.signal.aborted) {
+        updateTransfer(id, { status: "cancelled", detail: t("已取消") });
+        return "cancelled";
+      }
+      updateTransfer(id, { status: "error", detail: errorMessage(failure) });
+      setError(errorMessage(failure));
+      return "error";
+    } finally {
+      cancelActions.current.delete(id);
+    }
   }
 
   async function downloadMany(files: FileRef[]) {
-    for (const file of files) await download(file);
+    for (const file of files) {
+      const outcome = await download(file);
+      if (outcome === "cancelled") break;
+    }
   }
 
-  async function upload(files: FileList | File[]) {
-    if (!peer || !cwd) return;
+  async function upload(files: FileList | File[], targetPeer = peer, targetDir = cwd) {
+    if (!targetPeer || !targetDir) return;
     const list = Array.from(files);
     if (!list.length) return;
-    setError(""); setMessage(""); setBusy("upload");
+    setError(""); setMessage(""); setActiveUploads((n) => n + 1);
     const opId = `u-${crypto.randomUUID()}`;
-    for (const file of list) {
-      if (file.size > limits.upload) { setError(t("{{name}} 超过上传上限 {{size}}", { name: file.name, size: byteSize(limits.upload) })); continue; }
-      const id = `up-${crypto.randomUUID()}`;
-      addTransfer({ id, label: `${file.name} → ${t("上传")} → ${peerAtLabel(peer.serverId)} ${cwd}`, kind: "upload", done: 0, total: file.size, status: "active", retry: { file, opId, peerId: peer.serverId, directory: cwd } });
-      const controller = new AbortController();
-      uploads.current.set(id, controller);
-      try {
-        const answer = await uploadFile(mesh, file, [peer.serverId], {
-          destination: { destDirs: { [peer.serverId]: cwd } },
-          idemKeys: { [peer.serverId]: uploadKey(opId, peer.serverId, file, cwd) },
-          progress: (sent) => updateTransfer(id, { done: sent }),
-          signal: controller.signal,
-        });
-        const result = answer[peer.serverId];
-        if (result.status === "done") updateTransfer(id, { status: "done", done: file.size });
-        else throw new Error(result.error || t("上传未完成"));
-      } catch (failure) {
-        if (controller.signal.aborted) updateTransfer(id, { status: "cancelled", detail: t("已取消") });
-        else { updateTransfer(id, { status: "error", detail: errorMessage(failure) }); setError(errorMessage(failure)); }
-      } finally { uploads.current.delete(id); }
+    try {
+      for (const file of list) {
+        if (file.size > limits.upload) { setError(t("{{name}} 超过上传上限 {{size}}", { name: file.name, size: byteSize(limits.upload) })); continue; }
+        const id = `up-${crypto.randomUUID()}`;
+        addTransfer({ id, label: `${file.name} → ${t("上传")} → ${peerAtLabel(targetPeer.serverId)} ${targetDir}`, kind: "upload", done: 0, total: file.size, status: "active", retry: { file, opId, peerId: targetPeer.serverId, directory: targetDir } });
+        const controller = new AbortController();
+        uploads.current.set(id, controller);
+        try {
+          const answer = await uploadFile(mesh, file, [targetPeer.serverId], {
+            destination: { destDirs: { [targetPeer.serverId]: targetDir } },
+            idemKeys: { [targetPeer.serverId]: uploadKey(opId, targetPeer.serverId, file, targetDir) },
+            progress: (sent) => updateTransfer(id, { done: sent }),
+            signal: controller.signal,
+          });
+          const result = answer[targetPeer.serverId];
+          if (result.status === "done") updateTransfer(id, { status: "done", done: file.size });
+          else throw new Error(result.error || t("上传未完成"));
+        } catch (failure) {
+          if (controller.signal.aborted) updateTransfer(id, { status: "cancelled", detail: t("已取消") });
+          else { updateTransfer(id, { status: "error", detail: errorMessage(failure) }); setError(errorMessage(failure)); }
+        } finally { uploads.current.delete(id); }
+      }
+      await refresh([targetDir], targetPeer.serverId);
+    } finally {
+      setActiveUploads((n) => Math.max(0, n - 1));
     }
-    setBusy("");
-    await refresh([cwd]);
   }
 
   async function retryUpload(row: TransferRow) {
     if (!row.retry) return;
     const { file, opId, peerId, directory } = row.retry;
     updateTransfer(row.id, { status: "active", done: 0, detail: t("重新上传中…") });
-    if (directory !== cwd) browse(directory, peerId);
     const controller = new AbortController();
     uploads.current.set(row.id, controller);
     try {
@@ -598,16 +764,22 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   async function createEntry(name: string) {
     if (!nameAction) return;
     if (nameAction.kind === "rename" && nameAction.target) {
-      const result = await fsRequest<{ path: string }>(mesh, nameAction.peer.serverId, "rename", { path: nameAction.target.path, name });
-      const newPath = result.path || joinPath(nameAction.directory, name, separator(nameAction.peer, nameAction.target.path));
-      setTabs((current) => current.map((item) => item.file.peerId === nameAction.peer.serverId && within(item.file.path, nameAction.target!.path, separator(nameAction.peer, item.file.path))
-        ? { ...item, file: { ...item.file, path: newPath + item.file.path.slice(nameAction.target!.path.length), name: baseName(newPath, separator(nameAction.peer, newPath)) } } : item));
-      await refresh([nameAction.directory]);
+      const target = nameAction.target;
+      const result = await fsRequest<{ path: string }>(mesh, nameAction.peer.serverId, "rename", { path: target.path, name });
+      const targetSep = separator(nameAction.peer, target.path);
+      const newPath = result.path || joinPath(nameAction.directory, name, targetSep);
+      setTabs((current) => current.map((item) => {
+        const itemSep = separator(nameAction.peer, item.file.path);
+        if (item.file.peerId !== nameAction.peer.serverId || !within(item.file.path, target.path, itemSep)) return item;
+        const updatedPath = newPath + item.file.path.slice(target.path.length);
+        return { ...item, file: { ...item.file, path: updatedPath, name: baseName(updatedPath, itemSep) } };
+      }));
+      await refresh([nameAction.directory], nameAction.peer.serverId);
     } else {
       await fsRequest<{ path: string }>(mesh, nameAction.peer.serverId, "create", {
         parentPath: nameAction.directory, name, kind: nameAction.kind === "new-dir" ? "directory" : "file",
       });
-      await refresh([nameAction.directory]);
+      await refresh([nameAction.directory], nameAction.peer.serverId);
       setMessage(nameAction.kind === "new-dir" ? uiMessage("文件夹已创建") : uiMessage("文件已创建"));
     }
   }
@@ -619,7 +791,8 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     addTransfer({ id, label: `${itemsLabel(action.peer.serverId, action.items)} → ${t("删除")}`, title: itemsTitle(action.peer.serverId, action.items), kind: "delete", done: 0, total: action.items.length, status: "active" });
     let done = 0;
     const failed: FileRef[] = [];
-    const directoriesToRefresh = new Set<string>([cwd]);
+    let lastFailure = "";
+    const directoriesToRefresh = new Set<string>(action.peer.serverId === activePeer && cwd ? [cwd] : []);
     for (const file of action.items) {
       if (controller.signal.aborted) break;
       try {
@@ -628,20 +801,25 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
         const parent = parentPath(file.path, separator(action.peer, file.path));
         directoriesToRefresh.add(parent);
         setTabs((current) => current.filter((item) => !(item.file.peerId === action.peer.serverId && within(item.file.path, file.path, separator(action.peer, item.file.path)))));
-      } catch { failed.push(file); }
+      } catch (failure) {
+        if (!controller.signal.aborted) { failed.push(file); lastFailure = errorMessage(failure); }
+      }
       updateTransfer(id, { done });
     }
     cancelActions.current.delete(id);
     if (controller.signal.aborted) updateTransfer(id, { status: "cancelled", detail: t("已取消，未删除项保留") });
     else if (failed.length) {
       retryActions.current.set(id, () => { retryActions.current.delete(id); void remove({ peer: action.peer, items: failed }); });
-      updateTransfer(id, { status: "error", detail: t("{{count}} 项删除失败", { count: failed.length }) });
+      const summary = t("{{count}} 项删除失败", { count: failed.length });
+      updateTransfer(id, { status: "error", detail: lastFailure ? `${summary}（${lastFailure}）` : summary });
       setError(t("{{count}} 项删除失败，可在右上角「传输与操作」中重试", { count: failed.length }));
     } else if (done === action.items.length) updateTransfer(id, { status: "done" });
-    setSelected(new Set());
-    await refresh([...directoriesToRefresh]);
-    const parent = parentPath(action.items[0]?.path ?? cwd, separator(action.peer, action.items[0]?.path ?? cwd));
-    if (action.items.some((file) => within(cwd, file.path, separator(action.peer, file.path)))) setCwd(parent);
+    if (action.peer.serverId === activePeer) setSelected(new Set());
+    await refresh([...directoriesToRefresh], action.peer.serverId);
+    if (action.peer.serverId === activePeer) {
+      const parent = parentPath(action.items[0]?.path ?? cwd, separator(action.peer, action.items[0]?.path ?? cwd));
+      if (action.items.some((file) => within(cwd, file.path, separator(action.peer, file.path)))) setCwd(parent);
+    }
   }
 
   async function duplicate(file: FileRef) {
@@ -651,9 +829,10 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     finally { setBusy(""); }
   }
 
-  function beginDestination(mode: DestinationMode, items: FileRef[], cross = false) {
-    if (!peer || !items.length) return;
-    setPending({ mode, items, sourcePeer: peer.serverId, cross });
+  function beginDestination(mode: DestinationMode, items: FileRef[], cross = false, sourcePeerId?: string) {
+    const sourceId = sourcePeerId ?? peer?.serverId;
+    if (!sourceId || !items.length) return;
+    setPending({ mode, items, sourcePeer: sourceId, cross });
   }
 
   async function samePeerMove(target: string, mode: DestinationMode, items: FileRef[], owner?: Peer) {
@@ -677,9 +856,20 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
       try {
         const fileSep = separator(targetPeer, file.path);
         if (within(target, file.path, fileSep) && !samePath(target, file.path, fileSep)) throw new Error(t("不能复制或移动到自身或其子目录"));
-        await fsRequest(mesh, targetPeer.serverId, mode === "cut" ? "moveto" : "copyto", { path: file.path, destDir: target }, { timeout: 4200000, signal: controller.signal, cancellable: true });
+        const res = await fsRequest<{ path?: string }>(mesh, targetPeer.serverId, mode === "cut" ? "moveto" : "copyto", { path: file.path, destDir: target }, { timeout: 4200000, signal: controller.signal });
+        if (mode === "cut") {
+          const movedPath = res?.path || joinPath(target, baseName(file.path, fileSep), fileSep);
+          setTabs((current) => current.map((item) => {
+            const itemSep = separator(targetPeer, item.file.path);
+            if (item.file.peerId !== targetPeer.serverId || !within(item.file.path, file.path, itemSep)) return item;
+            const updatedPath = movedPath + item.file.path.slice(file.path.length);
+            return { ...item, file: { ...item.file, path: updatedPath, name: baseName(updatedPath, itemSep) } };
+          }));
+        }
         done += 1; updateTransfer(id, { done });
-      } catch (failure) { failed.push(file); lastFailure = errorMessage(failure); }
+      } catch (failure) {
+        if (!controller.signal.aborted) { failed.push(file); lastFailure = errorMessage(failure); }
+      }
     }
     cancelActions.current.delete(id);
     if (controller.signal.aborted) updateTransfer(id, { status: "cancelled", detail: t("已取消") });
@@ -694,106 +884,124 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     return !controller.signal.aborted && !failed.length && done === work.length;
   }
 
-  async function crossCopy(targets: CrossTarget[], mode: DestinationMode, sourcePeerId: string, items: FileRef[]) {
+  async function crossCopy(targets: CrossTarget[], mode: DestinationMode, sourcePeerId: string, items: FileRef[], pairs?: { target: CrossTarget; item: FileRef }[]) {
     const source = peerById(peers, sourcePeerId);
     if (!source) return;
+    const workPairs = pairs ?? targets.flatMap((target) => items.map((item) => ({ target, item })));
+    if (!workPairs.length) return;
     setBusy("transfer"); setError(""); setMessage("");
     const id = `x-${crypto.randomUUID()}`;
-    const total = items.length * targets.length;
-    addTransfer({ id, label: `${itemsLabel(sourcePeerId, items)} → ${mode === "cut" ? t("移动") : t("复制")} → ${targets.map((target) => `${peerAtLabel(target.peerId)} ${target.path}`).join(", ")}`, title: itemsTitle(sourcePeerId, items), kind: "copy", done: 0, total, status: "active" });
+    const total = workPairs.length;
+    const uniqueTargets = [...new Map(workPairs.map((pair) => [`${pair.target.peerId}:${pair.target.path}`, pair.target])).values()];
+    const uniqueItems = [...new Map(workPairs.map((pair) => [pair.item.path, pair.item])).values()];
+    addTransfer({
+      id,
+      label: `${itemsLabel(sourcePeerId, uniqueItems)} → ${mode === "cut" ? t("移动") : t("复制")} → ${uniqueTargets.map((target) => `${peerAtLabel(target.peerId)} ${target.path}`).join(", ")}`,
+      title: itemsTitle(sourcePeerId, uniqueItems),
+      kind: "copy",
+      done: 0,
+      total,
+      status: "active",
+    });
     let done = 0;
-    const failedItems: FileRef[] = [];
-    const itemSuccess = new Map(items.map((item) => [item.path, 0]));
+    const failedPairs: { target: CrossTarget; item: FileRef }[] = [];
+    let lastFailure = "";
+    const expectedByItem = new Map<string, number>();
+    for (const pair of workPairs) expectedByItem.set(pair.item.path, (expectedByItem.get(pair.item.path) ?? 0) + 1);
+    const itemSuccess = new Map<string, number>();
     const itemNoop = new Set<string>();
     const controller = new AbortController();
     cancelActions.current.set(id, () => controller.abort());
-    for (const target of targets) {
+    for (const { target, item } of workPairs) {
       if (controller.signal.aborted) break;
       const targetPeer = peerById(peers, target.peerId);
       if (!targetPeer) {
-        for (const item of items) if (!failedItems.some((entry) => entry.path === item.path)) failedItems.push(item);
-        done += items.length; updateTransfer(id, { done });
+        failedPairs.push({ target, item });
+        lastFailure = t("找不到目标设备");
+        done += 1; updateTransfer(id, { done });
         continue;
       }
-      for (const item of items) {
-        if (controller.signal.aborted) break;
-        try {
-          const itemSep = separator(targetPeer, item.path);
-          if (source.serverId === targetPeer.serverId && sameLocation(target.path, item, itemSep)) {
-            itemNoop.add(item.path);
-            itemSuccess.set(item.path, (itemSuccess.get(item.path) ?? 0) + 1);
-            done += 1; updateTransfer(id, { done });
-            continue;
-          }
-          const direct = !!(source.cloud?.enabled && targetPeer.cloud?.enabled);
-          if (direct) {
-            await fsRequest(mesh, target.peerId, "xcopy", {
-              srcPeerId: source.serverId, path: item.path, destDir: target.path,
-              verifySha: mode === "cut",
-              idemKey: `file-xcopy:${id}:${target.peerId}:${item.path}`,
-            }, { timeout: 4200000, cancellable: true, signal: controller.signal, progress: (text) => updateTransfer(id, { detail: text }) });
-          } else {
-            if (mode === "cut" || item.kind === "directory") throw new Error(t("跨设备剪切与目录复制要求两端启用云端直连"));
-            const root = source.fsRoot;
-            if (!root) throw new Error(t("源设备未上报传输根目录，无法使用旧通道"));
-            const relative = relativePath(item.path, root, separator(source, item.path));
-            if (!relative) throw new Error(t("旧通道仅支持源设备传输根目录下的文件"));
-            await new Promise<string>((resolve, reject) => {
-              const transferId = `legacy-${crypto.randomUUID()}`;
-              const finish = (failure?: Error) => {
-                clearTimeout(timeout);
-                unsubscribe();
-                if (failure) reject(failure); else resolve(target.path);
-              };
-              const timeout = setTimeout(() => finish(new Error(t("跨设备复制超时"))), 4200000);
-              const unsubscribe = mesh.subscribe((frame) => {
-                if (frame.transferId !== transferId) return;
-                if (frame.type === "file_error") finish(new Error(String(frame.error || t("复制失败"))));
-                if (frame.type !== "file_target_status" || frame.peerId !== target.peerId) return;
-                if (frame.status === "done") finish();
-                if (frame.status === "error" || frame.status === "skipped") finish(new Error(String(frame.error || t("复制失败"))));
-              });
-              void (async () => {
-                const frame = { type: "file_begin", transferId, mode: "peer", sourcePeerId: source.serverId, path: relative, targets: [target.peerId] };
-                if (mesh.send(frame)) return;
-                if (await mesh.waitReady() && mesh.send(frame)) return;
-                finish(new Error(t("WebSocket 未连接（重连超时）")));
-              })();
-            });
-          }
+      try {
+        const itemSep = separator(targetPeer, item.path);
+        if (source.serverId === targetPeer.serverId && sameLocation(target.path, item, itemSep)) {
+          itemNoop.add(item.path);
           itemSuccess.set(item.path, (itemSuccess.get(item.path) ?? 0) + 1);
-        } catch {
-          if (!failedItems.some((entry) => entry.path === item.path)) failedItems.push(item);
+          done += 1; updateTransfer(id, { done });
+          continue;
         }
-        done += 1; updateTransfer(id, { done });
+        const direct = !!(source.cloud?.enabled && targetPeer.cloud?.enabled);
+        if (direct) {
+          await fsRequest(mesh, target.peerId, "xcopy", {
+            srcPeerId: source.serverId, path: item.path, destDir: target.path,
+            verifySha: mode === "cut",
+            idemKey: `file-xcopy:${id}:${target.peerId}:${item.path}`,
+          }, { timeout: 4200000, cancellable: true, signal: controller.signal, progress: (text) => updateTransfer(id, { detail: text }) });
+        } else {
+          if (mode === "cut" || item.kind === "directory") throw new Error(t("跨设备剪切与目录复制要求两端启用云端直连"));
+          const root = source.fsRoot;
+          if (!root) throw new Error(t("源设备未上报传输根目录，无法使用旧通道"));
+          const relative = relativePath(item.path, root, separator(source, item.path));
+          if (!relative) throw new Error(t("旧通道仅支持源设备传输根目录下的文件"));
+          await legacyCopy(mesh, item, relative, target.peerId, {
+            signal: controller.signal,
+            progress: (bytes) => {
+              const num = Number(bytes);
+              updateTransfer(id, { detail: Number.isFinite(num) && num > 0 ? byteSize(num) : bytes });
+            },
+          });
+        }
+        itemSuccess.set(item.path, (itemSuccess.get(item.path) ?? 0) + 1);
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          failedPairs.push({ target, item });
+          lastFailure = errorMessage(failure);
+        }
       }
+      done += 1; updateTransfer(id, { done });
     }
     const cutFailures: string[] = [];
     let deleted = 0;
     if (mode === "cut" && !controller.signal.aborted) {
-      for (const item of items) {
-        if ((itemSuccess.get(item.path) ?? 0) !== targets.length) continue;
+      for (const item of uniqueItems) {
+        if ((itemSuccess.get(item.path) ?? 0) !== (expectedByItem.get(item.path) ?? 0)) continue;
         if (itemNoop.has(item.path)) continue;
-        try { await fsRequest(mesh, source.serverId, "delete", { path: item.path, idemKey: `file-cut:${id}:${item.path}` }, { timeout: 120000 }); deleted += 1; }
-        catch (failure) {
+        try {
+          await fsRequest(mesh, source.serverId, "delete", { path: item.path, idemKey: `file-cut:${id}:${item.path}` }, { timeout: 120000 });
+          deleted += 1;
+          setTabs((current) => current.filter((tabItem) => !(tabItem.file.peerId === source.serverId && within(tabItem.file.path, item.path, separator(source, tabItem.file.path)))));
+        } catch (failure) {
           cutFailures.push(item.path);
           setError(t("目标写入完成，但删除源文件失败：{{path}}（{{error}}）", { path: item.path, error: errorMessage(failure) }));
         }
       }
-      if (!cutFailures.length && !failedItems.length) setClipboard(null);
-      else updateTransfer(id, { status: "error", detail: t("已写入 {{count}} 项；{{kept}} 项源文件保留", { count: items.length - failedItems.length, kept: items.length - deleted }) });
+      if (!cutFailures.length && !failedPairs.length) setClipboard(null);
+      else if (cutFailures.length && !failedPairs.length) {
+        updateTransfer(id, { status: "error", detail: t("已写入 {{count}} 项；{{kept}} 项源文件保留", { count: uniqueItems.length, kept: uniqueItems.length - deleted }) });
+      }
     }
-    if (done === total && !failedItems.length && !cutFailures.length) { updateTransfer(id, { status: "done" }); setMessage(mode === "cut" ? uiMessage("跨设备剪切完成") : uiMessage("跨设备复制完成")); }
+    if (done === total && !failedPairs.length && !cutFailures.length && !controller.signal.aborted) {
+      updateTransfer(id, { status: "done" });
+      setMessage(mode === "cut" ? uiMessage("跨设备剪切完成") : uiMessage("跨设备复制完成"));
+    }
     cancelActions.current.delete(id);
-    if (controller.signal.aborted) updateTransfer(id, { status: "cancelled", detail: t("已取消，已完成项保留") });
-    else if (failedItems.length && !cutFailures.length) {
-      retryActions.current.set(id, () => { retryActions.current.delete(id); void crossCopy(targets, mode, sourcePeerId, failedItems); });
-      updateTransfer(id, { status: "error", detail: t("{{count}} 项复制失败，可重试", { count: failedItems.length }) });
-      setError(t("{{count}} 项跨设备复制失败，可在右上角「传输与操作」中重试", { count: failedItems.length }));
+    if (controller.signal.aborted) {
+      updateTransfer(id, { status: "cancelled", detail: t("已取消，已完成项保留") });
+    } else if (failedPairs.length) {
+      const retryTargets = [...new Map(failedPairs.map((pair) => [`${pair.target.peerId}:${pair.target.path}`, pair.target])).values()];
+      const retryItems = [...new Map(failedPairs.map((pair) => [pair.item.path, pair.item])).values()];
+      retryActions.current.set(id, () => {
+        retryActions.current.delete(id);
+        void crossCopy(retryTargets, mode, sourcePeerId, retryItems, failedPairs);
+      });
+      const summary = cutFailures.length
+        ? t("{{count}} 项复制失败，{{kept}} 项源文件保留，可重试", { count: failedPairs.length, kept: cutFailures.length })
+        : t("{{count}} 项复制失败，可重试", { count: failedPairs.length });
+      updateTransfer(id, { status: "error", detail: lastFailure ? `${summary}（${lastFailure}）` : summary });
+      setError(t("{{count}} 项跨设备复制失败，可在右上角「传输与操作」中重试", { count: failedPairs.length }));
     }
     setBusy("");
-    await Promise.all(targets.map((target) => refresh([target.path], target.peerId)));
-    if (mode === "cut") await refresh(items.map((item) => parentPath(item.path, separator(source, item.path))), sourcePeerId);
+    await Promise.all(uniqueTargets.map((target) => refresh([target.path], target.peerId)));
+    if (mode === "cut") await refresh(uniqueItems.map((item) => parentPath(item.path, separator(source, item.path))), sourcePeerId);
   }
 
   function paste(targetDir?: string, cross = false) {
@@ -820,12 +1028,16 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
 
   function dropTarget(event: DragEvent, targetPeer: Peer, targetDir: string) {
     event.preventDefault(); event.stopPropagation(); setDragOver(false);
-    if (event.dataTransfer.files.length) { if (targetPeer.serverId === activePeer) void upload(event.dataTransfer.files); return; }
+    if (event.dataTransfer.files.length) {
+      if (!targetPeer.online) { setError(t("@{{name}} 当前离线", { name: targetPeer.atName })); return; }
+      void upload(event.dataTransfer.files, targetPeer, targetDir);
+      return;
+    }
     const item = dragItem.current;
     dragItem.current = undefined;
     if (!item) return;
     if (!targetPeer.online) { setError(t("@{{name}} 当前离线", { name: targetPeer.atName })); return; }
-    if (item.peerId === targetPeer.serverId) { void samePeerMove(targetDir, "cut", [item]); return; }
+    if (item.peerId === targetPeer.serverId) { void samePeerMove(targetDir, "cut", [item], targetPeer); return; }
     setPending({ mode: "copy", items: [item], sourcePeer: item.peerId, target: { peerId: targetPeer.serverId, path: targetDir }, cross: true });
   }
 
@@ -847,11 +1059,14 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
 
   function commitPath() {
     if (!peer) return;
-    const typed = normalizePath(pathText.trim(), sep);
+    const raw = pathText.trim();
     setSuggestOpen(false);
-    if (!typed) return;
-    const parent = parentPath(typed, sep);
-    const name = baseName(typed, sep);
+    if (!raw) return;
+    if (!isAbsolutePath(raw, peer)) { setError(t("请输入目标设备上的绝对目录")); return; }
+    const pathSep = separator(peer, raw);
+    const typed = normalizePath(raw, pathSep);
+    const parent = parentPath(typed, pathSep);
+    const name = baseName(typed, pathSep);
     const hit = (cache[directoryKey(peer.serverId, parent)]?.entries ?? []).find((entry) => entry.name === name);
     if (hit && !isDirectory(hit)) { browse(parent); setAnchor(typed); void openFile({ ...hit, peerId: peer.serverId, path: typed }); return; }
     browse(typed);
@@ -907,33 +1122,38 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   }
 
   keyHandler.current = (event: KeyboardEvent) => {
-    if (!peer || nameAction || deleting || pending || keysHelp) return;
+    if (!peer || nameAction || deleting || pending || keysHelp || askClose || transfersOpen) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest("input, textarea, select, [contenteditable]")) return;
+    if (target?.closest("input:not([type='checkbox']), textarea, select, [contenteditable]")) return;
     const mod = event.ctrlKey || event.metaKey;
     // 无实际选中/anchor 时不兜底首项：Ctrl+C/X、Enter、Delete 都不能凭空作用于第一项
     const anchorPath = anchor;
     const anchorEntry = entries.find((entry) => joinPath(cwd, entry.name, sep) === anchorPath);
     if (mod && ["x", "c", "v"].includes(event.key.toLowerCase())) {
-      // 未点中文件/目录时不拦截，保留系统复制/粘贴/剪切
-      if (!clipFocus.current) return;
-      if (event.key.toLowerCase() === "v") { if (!clipboard) return; event.preventDefault(); paste(cwd); return; }
+      const key = event.key.toLowerCase();
+      const inFileArea = clipFocus.current || !!target?.closest(".files-main-pane, .files-tree-pane");
+      if (key === "v") {
+        if (!inFileArea || !clipboard) return;
+        event.preventDefault(); paste(cwd); return;
+      }
+      if (!clipFocus.current && !selected.size) return;
+      if (key === "c" && window.getSelection()?.toString()) return;
       const items = selected.size ? selectedFiles() : anchorEntry ? [{ ...anchorEntry, peerId: peer.serverId, path: anchorPath }] : [];
       if (!items.length) return;
       event.preventDefault();
-      const cut = event.key.toLowerCase() === "x";
+      const cut = key === "x";
       clipSet(cut ? "cut" : "copy", peer.serverId, items, cwd);
       setMessage(cut ? uiMessage("已剪切 {{count}} 项到剪贴板", { count: items.length }) : uiMessage("已复制 {{count}} 项到剪贴板", { count: items.length }));
       return;
     }
-    if (event.key === "g" || event.key === "G") { gPending.current = Date.now(); return; }
-    if (Date.now() - gPending.current < 1500 && ["t", "l", "p", "f"].includes(event.key.toLowerCase())) {
+    if (!mod && !event.altKey && (event.key === "g" || event.key === "G")) { gPending.current = Date.now(); return; }
+    if (!mod && !event.altKey && Date.now() - gPending.current < 1500 && ["t", "l", "p", "f"].includes(event.key.toLowerCase())) {
       const chord = event.key.toLowerCase();
       gPending.current = 0;
       event.preventDefault();
-      if (chord === "t") { setTreeHidden((value) => !value); return; }
-      if (chord === "l") { setCenterHidden((value) => !value); return; }
-      if (chord === "p") { setViewerHidden((value) => !value); return; }
+      if (chord === "t") { toggleTreePane(); return; }
+      if (chord === "l") { toggleCenterPane(); return; }
+      if (chord === "p") { toggleViewerPane(); return; }
       const panes = [
         ...(!treeHidden ? [treePaneRef] : []),
         ...(!centerHidden ? [listPaneRef] : []),
@@ -945,7 +1165,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
       }
       return;
     }
-    if (event.key === "?") { setKeysHelp(true); return; }
+    if (!mod && !event.altKey && event.key === "?") { setKeysHelp(true); return; }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const idx = filtered.findIndex((entry) => joinPath(cwd, entry.name, sep) === anchorPath);
@@ -956,17 +1176,18 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
         const path = joinPath(cwd, next.name, sep);
         clipFocus.current = true;
         setAnchor(path);
-        setAnchor(path);
         requestAnimationFrame(() => document.querySelector(`[data-fmpath="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" }));
       }
+      return;
+    }
+    if (event.key === "Delete") {
+      const items = selected.size ? selectedFiles() : anchorEntry ? [{ ...anchorEntry, peerId: peer.serverId, path: anchorPath }] : [];
+      if (items.length) setDeleting({ peer, items });
       return;
     }
     if (!anchorEntry) return;
     if (event.key === "Enter") { openEntry(anchorEntry); return; }
     if (event.key === "F2") { event.preventDefault(); setNameAction({ kind: "rename", peer, directory: parentPath(anchorPath, sep), target: { ...anchorEntry, peerId: peer.serverId, path: anchorPath } }); return; }
-    if (event.key === "Delete") {
-      setDeleting({ peer, items: [{ ...anchorEntry, peerId: peer.serverId, path: anchorPath }] });
-    }
   };
 
   function treeMenu(nodePeer: Peer, path: string, meta: { isRoot: boolean; target: boolean; kind?: string }): ContextMenuItem[] {
@@ -979,11 +1200,11 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
         { key: "edit", label: t("编辑"), onClick: () => openTreeFile(nodePeer.serverId, path, "edit") },
         { key: "download", label: t("下载"), onClick: () => void download(fileRef) },
         { key: "rename", label: t("重命名"), onClick: () => setNameAction({ kind: "rename", peer: nodePeer, directory: parent, target: fileRef }) },
-        { key: "duplicate", label: t("副本"), onClick: () => void duplicate(fileRef) },
+        { key: "duplicate", label: t("创建副本"), onClick: () => void duplicate(fileRef) },
         { key: "copy", label: t("复制"), onClick: () => { clipSet("copy", nodePeer.serverId, [fileRef], parent); setMessage(uiMessage("已复制 {{count}} 项到剪贴板", { count: 1 })); } },
         { key: "cut", label: t("剪切"), onClick: () => { clipSet("cut", nodePeer.serverId, [fileRef], parent); setMessage(uiMessage("已剪切 {{count}} 项到剪贴板", { count: 1 })); } },
         { key: "paste", label: t("粘贴到此处"), disabled: !clipboard, onClick: () => pasteInto(nodePeer, parent) },
-        { key: "cross", label: t("复制到其他设备…"), disabled: peers.length < 2, onClick: () => { setActivePeer(nodePeer.serverId); setPending({ mode: "copy", items: [fileRef], sourcePeer: nodePeer.serverId, cross: true }); } },
+        { key: "cross", label: t("复制到其他设备…"), disabled: peers.length < 2, onClick: () => beginDestination("copy", [fileRef], true, nodePeer.serverId) },
         { key: "delete", label: t("删除"), danger: true, onClick: () => setDeleting({ peer: nodePeer, items: [fileRef] }) },
       ];
     }
@@ -996,8 +1217,8 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
       { key: "copy", label: t("复制"), onClick: () => { clipSet("copy", nodePeer.serverId, [ref], path); setMessage(uiMessage("已复制 {{count}} 项到剪贴板", { count: 1 })); } },
       { key: "cut", label: t("剪切"), onClick: () => { clipSet("cut", nodePeer.serverId, [ref], path); setMessage(uiMessage("已剪切 {{count}} 项到剪贴板", { count: 1 })); } },
       { key: "paste", label: t("粘贴到此处"), disabled: !clipboard, onClick: () => pasteInto(nodePeer, path) },
-      { key: "copy-to", label: t("复制到…"), onClick: () => { setActivePeer(nodePeer.serverId); setPending({ mode: "copy", items: [ref], sourcePeer: nodePeer.serverId }); } },
-      { key: "cross", label: t("复制到其他设备…"), disabled: peers.length < 2, onClick: () => beginDestination("copy", [ref], true) },
+      { key: "copy-to", label: t("复制到…"), onClick: () => setPending({ mode: "copy", items: [ref], sourcePeer: nodePeer.serverId }) },
+      { key: "cross", label: t("复制到其他设备…"), disabled: peers.length < 2, onClick: () => beginDestination("copy", [ref], true, nodePeer.serverId) },
       { key: "terminal", label: t("在此目录打开终端"), onClick: () => navigate(`/terminal?peer=${encodeURIComponent(nodePeer.serverId)}&cwd=${encodeURIComponent(path)}`) },
       ...(meta.isRoot ? [] : [{ key: "rename", label: t("重命名"), onClick: () => setNameAction({ kind: "rename", peer: nodePeer, directory: parentPath(path, sep), target: ref }) } as ContextMenuItem]),
       ...(meta.isRoot ? [] : [{ key: "delete", label: t("删除"), danger: true, onClick: () => setDeleting({ peer: nodePeer, items: [ref] }) } as ContextMenuItem]),
@@ -1025,12 +1246,24 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   );
 
   const activeTransfers = transfers.filter((row) => row.status === "active").length;
+  const closedPeers = peers.filter((item) => !openTrees.includes(item.serverId));
+  const askCloseTab = askClose ? tabs.find((item) => item.id === askClose.id) ?? askClose : null;
+  const samePeerSource = pending && !pending.cross ? (peerById(peers, pending.sourcePeer) ?? peer) : null;
+  const samePeerHome = samePeerSource ? (homes[samePeerSource.serverId] || samePeerSource.fsHome || "") : "";
+  const samePeerDir = samePeerSource
+    ? (pending?.target?.path ?? (samePeerSource.serverId === activePeer ? cwd : (history[samePeerSource.serverId]?.stack[history[samePeerSource.serverId].index] || samePeerHome)))
+    : "";
   const peerLabel = (item: Peer) => (
     <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: 16, minWidth: "9rem" }}>
       <span>@{item.atName}</span>
       <PeerOnlineDot peer={item} />
     </span>
   );
+  const notifyHelp = notifyPermission === "unsupported"
+    ? t("当前浏览器不支持桌面通知")
+    : notifyOn && notifyPermission === "denied"
+      ? t("浏览器已拒绝通知，请在站点设置中允许")
+      : "";
   return (
     <Flexbox gap={12} className="mesh-page-pad mesh-files-page">
       <PageHeading title={t("文件")}>
@@ -1043,9 +1276,9 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
               <span aria-hidden="true" style={{ position: "absolute", top: -4, insetInlineEnd: -4, minWidth: 16, height: 16, padding: "0 4px", borderRadius: 8, background: "var(--lobe-color-primary, #1677ff)", color: "#fff", fontSize: 10, lineHeight: "16px", textAlign: "center", pointerEvents: "none" }}>{activeTransfers}</span>
             )}
           </span>
-          <ActionIcon icon={PanelLeft} size="small" title={treeHidden ? t("显示目录树") : t("隐藏目录树")} aria-label={t("目录树显隐")} style={{ opacity: treeHidden ? 0.45 : 1 }} onClick={() => setTreeHidden((value) => !value)} />
-          <ActionIcon icon={List} size="small" title={centerHidden ? t("显示文件列表") : t("隐藏文件列表")} aria-label={t("文件列表显隐")} style={{ opacity: centerHidden ? 0.45 : 1 }} onClick={() => setCenterHidden((value) => !value)} />
-          <ActionIcon icon={PanelRight} size="small" title={viewerHidden ? t("显示预览") : t("隐藏预览")} aria-label={t("预览显隐")} style={{ opacity: viewerHidden ? 0.45 : 1 }} onClick={() => { if (!viewerHidden) setPane("browse"); setViewerHidden((value) => !value); }} />
+          <ActionIcon icon={PanelLeft} size="small" title={treeHidden ? t("显示目录树") : t("隐藏目录树")} aria-label={t("目录树显隐")} aria-pressed={!treeHidden} style={{ opacity: treeHidden ? 0.45 : 1 }} onClick={toggleTreePane} />
+          <ActionIcon icon={List} size="small" title={centerHidden ? t("显示文件列表") : t("隐藏文件列表")} aria-label={t("文件列表显隐")} aria-pressed={!centerHidden} style={{ opacity: centerHidden ? 0.45 : 1 }} onClick={toggleCenterPane} />
+          <ActionIcon icon={PanelRight} size="small" title={viewerHidden ? t("显示预览") : t("隐藏预览")} aria-label={t("预览显隐")} aria-pressed={!viewerHidden} style={{ opacity: viewerHidden ? 0.45 : 1 }} onClick={toggleViewerPane} />
         </Flexbox>
       </PageHeading>
       <div className="files-layout" data-pane={pane} data-tree={treeHidden ? "hidden" : undefined} data-center={centerHidden ? "hidden" : undefined} data-viewer={viewerHidden ? "hidden" : undefined} data-haspreview={peerTabs.length ? "true" : undefined} style={{ "--fm-tree-w": `${treeWidth}px` } as CSSProperties}>
@@ -1054,14 +1287,18 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
           <FileTree roots={pageRoots} cache={cache} selected={{ peerId: peer.serverId, path: cwd }} onOpen={(peerId, path) => browse(path, peerId)} load={load}
             headerActions={(
               <>
-                <DropdownMenu placement="bottomRight" items={peers.filter((item) => !openTrees.includes(item.serverId)).map((item) => ({
-                  key: item.serverId, label: peerLabel(item),
-                  onClick: () => keepTree(item.serverId),
-                }))}>
-                  <ActionIcon icon={ListPlus} size="small" title={t("添加客户机目录树")} aria-label={t("添加客户机目录树")} />
-                </DropdownMenu>
+                {closedPeers.length > 0 ? (
+                  <DropdownMenu placement="bottomRight" items={closedPeers.map((item) => ({
+                    key: item.serverId, label: peerLabel(item),
+                    onClick: () => keepTree(item.serverId),
+                  }))}>
+                    <ActionIcon icon={ListPlus} size="small" title={t("添加客户机目录树")} aria-label={t("添加客户机目录树")} />
+                  </DropdownMenu>
+                ) : (
+                  <ActionIcon icon={ListPlus} size="small" disabled title={t("添加客户机目录树")} aria-label={t("添加客户机目录树")} />
+                )}
                 <ActionIcon icon={treeFull ? Minimize : Maximize} size="small" title={treeFull ? t("退出全屏目录树") : t("全屏目录树")} aria-label={treeFull ? t("退出全屏目录树") : t("全屏目录树")} onClick={() => setTreeFull((value) => !value)} />
-                <ActionIcon icon={PanelLeftClose} size="small" title={t("隐藏目录树")} aria-label={t("隐藏目录树")} onClick={() => setTreeHidden(true)} />
+                <ActionIcon icon={PanelLeftClose} size="small" title={t("隐藏目录树")} aria-label={t("隐藏目录树")} disabled={visiblePanesCount <= 1} onClick={toggleTreePane} />
               </>
             )}
             onOpenEntry={(peerId, path) => openTreeFile(peerId, path)}
@@ -1080,7 +1317,23 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
           </Flexbox>
         </div>
         )}
-        {!treeHidden && <div className="fm-splitter" role="separator" aria-orientation="vertical" aria-label={t("目录树宽度")} title={t("拖动调整目录树宽度，双击恢复默认")} onPointerDown={startTreeResize} onDoubleClick={() => { setTreeWidth(256); try { localStorage.setItem("paseoterm.fm.treeWidth", "256"); } catch {} }} />}
+        {!treeHidden && (
+          <div className="fm-splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t("目录树宽度")} aria-valuenow={treeWidth} aria-valuemin={180} aria-valuemax={560}
+            title={t("拖动调整目录树宽度，双击恢复默认")}
+            onPointerDown={startTreeResize}
+            onKeyDown={(event) => {
+              let next: number | null = null;
+              if (event.key === "ArrowLeft") next = Math.max(180, treeWidth - 16);
+              else if (event.key === "ArrowRight") next = Math.min(560, treeWidth + 16);
+              else if (event.key === "Home") next = 180;
+              else if (event.key === "End") next = 560;
+              if (next === null) return;
+              event.preventDefault();
+              setTreeWidth(next);
+              try { localStorage.setItem("paseoterm.fm.treeWidth", String(next)); } catch {}
+            }}
+            onDoubleClick={() => { setTreeWidth(256); try { localStorage.setItem("paseoterm.fm.treeWidth", "256"); } catch {} }} />
+        )}
         <div className="files-main-pane" ref={listPaneRef} tabIndex={-1} style={{ minWidth: 0, outline: "none" }}>
           <Block className="files-browser" variant="outlined" padding={12}>
             <Flexbox className="files-browser-content" gap={12}>
@@ -1101,7 +1354,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                   )}
                   {crumbs.map((part, index) => (
                     <span key={`${part.path}-${index}`} style={{ display: "inline-flex", alignItems: "center", gap: 0 }}>
-                      {index > 0 && (
+                      {index > 0 && !crumbs[index - 1].label.endsWith(sep) && (
                         <Button htmlType="button" size="small" variant="ghost" style={{ paddingInline: 8, minHeight: 36, fontSize: 15 }} title={crumbs[index - 1].path} aria-label={crumbs[index - 1].path} onClick={() => browse(crumbs[index - 1].path)}>{sep}</Button>
                       )}
                       <Button htmlType="button" size="small" variant="ghost" style={{ maxWidth: "12rem", paddingInline: 6, minHeight: 36, fontSize: 15 }} title={part.path} onClick={() => browse(part.path)}>
@@ -1111,7 +1364,8 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                   ))}
                 </Flexbox>
                 <div style={{ position: "relative", flex: "0 1 20rem", minWidth: "9rem" }}>
-                  <Input aria-label={t("路径输入")} placeholder={t("绝对路径，回车跳转")} value={pathText}
+                  <Input role="combobox" aria-autocomplete="list" aria-expanded={suggestions.length > 0} aria-controls={suggestions.length > 0 ? "fm-path-suggestions" : undefined}
+                    aria-label={t("路径输入")} placeholder={t("绝对路径，回车跳转")} value={pathText}
                     onFocus={() => { setPathFocus(true); setSuggestOpen(true); }}
                     onBlur={() => { setPathFocus(false); setTimeout(() => setSuggestOpen(false), 150); }}
                     onChange={(event) => { setPathText(event.target.value); setSuggestOpen(true); setSuggestIndex(-1); }}
@@ -1122,12 +1376,12 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                       else if (event.key === "Escape") { setSuggestOpen(false); setSuggestIndex(-1); }
                     }} />
                   {suggestions.length > 0 && (
-                    <Block variant="outlined" shadow padding={4} style={{ position: "absolute", top: "100%", insetInline: 0, zIndex: 30, marginTop: 4, background: "var(--lobe-color-bg-container)" }}>
+                    <Block id="fm-path-suggestions" role="listbox" variant="outlined" shadow padding={4} style={{ position: "absolute", top: "100%", insetInline: 0, zIndex: 30, marginTop: 4, background: "var(--lobe-color-bg-container)" }}>
                       <Flexbox gap={2}>
                         {suggestions.map((entry, index) => {
                           const path = joinPath(pathParent, entry.name, sep);
                           return (
-                            <Button key={path} htmlType="button" size="small" variant={index === suggestIndex ? "secondary" : "ghost"} style={{ justifyContent: "flex-start", width: "100%", minHeight: 34, height: "auto", paddingBlock: 5 }}
+                            <Button key={path} role="option" aria-selected={index === suggestIndex} htmlType="button" size="small" variant={index === suggestIndex ? "secondary" : "ghost"} style={{ justifyContent: "flex-start", width: "100%", minHeight: 34, height: "auto", paddingBlock: 5 }}
                               onMouseDown={(event) => event.preventDefault()}
                               onMouseEnter={() => setSuggestIndex(index)}
                               onClick={() => pickSuggestion(entry)}>
@@ -1145,8 +1399,9 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                 {treeHidden && <Button htmlType="button" size="small" variant="ghost" icon={<PanelLeftOpen size={14} />} onClick={() => setTreeHidden(false)}>{t("目录树")}</Button>}
                 <ActionIcon icon={RefreshCw} title={t("刷新")} aria-label={t("刷新")} loading={refreshingDir} onClick={() => { setRefreshingDir(true); void refresh([cwd]).finally(() => setRefreshingDir(false)); }} />
                 <ActionIcon icon={Terminal} title={t("在终端打开")} aria-label={t("在终端打开")} onClick={() => navigate(`/terminal?peer=${encodeURIComponent(peer.serverId)}&cwd=${encodeURIComponent(cwd)}`)} />
-                <span className="mobile-only"><ActionIcon icon={HardDrive} title={t("打开预览")} aria-label={t("打开预览")} onClick={() => setPane("preview")} /></span>
+                <span className="mobile-only"><ActionIcon icon={Eye} title={t("打开预览")} aria-label={t("打开预览")} disabled={!peerTabs.length} onClick={() => { setViewerHidden(false); setPane("preview"); }} /></span>
               </Flexbox>
+              {!peer.online && <Text type="secondary" fontSize={12} role="status">{t("@{{name}} 当前离线", { name: peer.atName })}</Text>}
               {clipboard && (
                 <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "wrap", border: "1px solid var(--lobe-color-border)", borderRadius: 8, padding: "6px 10px" }}>
                   <Text fontSize={13} style={{ minWidth: 0, flex: 1, wordBreak: "break-all" }}>{t("剪贴板：{{mode}} {{count}} 项（来自 @{{name}} {{dir}}）", { mode: clipboard.mode === "cut" ? t("剪切") : t("复制"), count: clipboard.items.length, name: peerById(peers, clipboard.peerId)?.atName ?? "?", dir: clipboard.dir ?? "" })}</Text>
@@ -1156,7 +1411,10 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                 </Flexbox>
               )}
               <Flexbox horizontal align="center" gap={4} style={{ flexWrap: "wrap" }}>
-                <Button htmlType="button" size="small" variant="outline" icon={<Upload size={14} />} onClick={() => picker.current?.click()} disabled={busy === "upload"}>{t("上传")}</Button>
+                <Button htmlType="button" size="small" variant="outline" icon={<Upload size={14} />} loading={activeUploads > 0} onClick={() => picker.current?.click()} disabled={!peer.online || !cwd}>{t("上传")}</Button>
+                {!peer.cloud?.enabled && peer.fsRoot && cwd !== peer.fsRoot && (
+                  <HelpTip label={t("上传")} help={t("上传文件由该设备的现有传输通道落到其配置的传输目录；跨设备复制请使用“复制到其他设备”。")} />
+                )}
                 <Button htmlType="button" size="small" variant="ghost" icon={<FilePlus2 size={14} />} onClick={() => setNameAction({ kind: "new-file", peer, directory: cwd })}>{t("新建文件")}</Button>
                 <Button htmlType="button" size="small" variant="ghost" icon={<FolderPlus size={14} />} onClick={() => setNameAction({ kind: "new-dir", peer, directory: cwd })}>{t("新建文件夹")}</Button>
                 {clipboard && <Button htmlType="button" size="small" variant="ghost" icon={<Clipboard size={14} />} onClick={() => paste()}>{t("粘贴 {{count}} 项", { count: clipboard.items.length })}</Button>}
@@ -1169,14 +1427,13 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                     <Button htmlType="button" size="small" variant="ghost" onClick={() => beginDestination("copy", selectedFiles())}>{t("复制到…")}</Button>
                     <Button htmlType="button" size="small" variant="ghost" onClick={() => beginDestination("cut", selectedFiles())}>{t("移动到…")}</Button>
                     <Button htmlType="button" size="small" variant="ghost" onClick={() => beginDestination("copy", selectedFiles(), true)} disabled={peers.length < 2}>{t("复制到其他设备")}</Button>
-                    <Button htmlType="button" size="small" variant="ghost" icon={<Download size={14} />} onClick={() => void downloadMany(checkedItems.filter((entry) => !isDirectory(entry)).map((entry) => ({ ...entry, peerId: peer.serverId, path: joinPath(cwd, entry.name, sep) })))}>{t("批量下载")}</Button>
+                    <Button htmlType="button" size="small" variant="ghost" icon={<Download size={14} />} disabled={!selectedFileItems.length} onClick={() => void downloadMany(selectedFileItems.map((entry) => ({ ...entry, peerId: peer.serverId, path: joinPath(cwd, entry.name, sep) })))}>{t("批量下载")}</Button>
                     <Button htmlType="button" size="small" variant="ghost" danger icon={<Trash2 size={14} />} onClick={() => setDeleting({ peer, items: selectedFiles() })}>{t("删除")}</Button>
                     <Button htmlType="button" size="small" variant="ghost" onClick={() => setSelected(new Set())}>{t("清除选择")}</Button>
                   </>
                 )}
                 <input ref={picker} hidden type="file" multiple onChange={(event) => { if (event.target.files) void upload(event.target.files); event.target.value = ""; }} />
               </Flexbox>
-              {peer.fsRoot && cwd !== peer.fsRoot && <Text type="secondary" fontSize={12}>{t("上传文件由该设备的现有传输通道落到其配置的传输目录；跨设备复制请使用“复制到其他设备”。")}</Text>}
               <Flexbox horizontal align="center" gap={8}>
                 <Flexbox horizontal align="center" gap={6} style={{ minWidth: "12rem", flex: 1 }}>
                   <Search size={16} style={{ flexShrink: 0, color: "var(--lobe-color-text-secondary)" }} />
@@ -1186,7 +1443,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
               <Feedback inline error={loadError} />
               <Feedback error={error} message={message} />
               <div style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "4px 8px", borderBottom: "1px solid var(--lobe-color-border)" }}>
-                <span onClick={(event) => event.stopPropagation()} style={{ display: "inline-flex", paddingTop: 2 }}>
+                <span data-fm-keep-clip="true" onClick={(event) => event.stopPropagation()} style={{ display: "inline-flex", paddingTop: 2 }}>
                   <Checkbox aria-label={t("全选")} checked={filtered.length > 0 && filtered.every((entry) => selected.has(joinPath(cwd, entry.name, sep)))} onChange={() => toggleAll()} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -1203,28 +1460,47 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                 onDragLeave={() => setDragOver(false)} onDrop={(event) => dropTarget(event, peer, cwd)}>
                 <div className="files-item-scroll">
                 <Flexbox gap={0}>
+                  {!cache[currentKey] && currentLoading && <Text type="secondary" fontSize={14} role="status" style={{ padding: 12 }}>{t("正在读取…")}</Text>}
                   {!visible.length && cache[currentKey] && <Text type="secondary" fontSize={14} style={{ padding: 12 }}>{query ? t("没有匹配的文件") : t("空目录")}</Text>}
                   {visible.map((entry) => {
                     const path = joinPath(cwd, entry.name, sep);
                     const checked = selected.has(path);
-                    const active = anchor === path;
+                    const activeRow = anchor === path;
                     const dir = isDirectory(entry);
                     const ref = { ...entry, peerId: peer.serverId, path };
+                    const dupBusy = busy === `duplicate-${path}`;
                     return (
-                      <div key={path} draggable data-fmpath={path} className={isCutPath(peer.serverId, path) ? "mesh-fm-cut mesh-hover-row" : "mesh-hover-row"}
+                      <div key={path} tabIndex={0} draggable data-fmpath={path} className={isCutPath(peer.serverId, path) ? "mesh-fm-cut mesh-hover-row" : "mesh-hover-row"}
                         onDragStart={(event) => { dragItem.current = ref; event.dataTransfer.effectAllowed = "copyMove"; event.dataTransfer.setData("application/x-mesh-file", JSON.stringify(dragItem.current)); }}
                         onDragEnd={() => { dragItem.current = undefined; }}
                         onDragOver={(event) => { if (!dragItem.current) return; event.preventDefault(); }}
                         onDrop={(event) => dropTarget(event, peer, dir ? path : cwd)}
                         onContextMenu={(event) => { event.preventDefault(); rowMenu(entry); }}
-                        onPointerDown={(event) => { if (event.pointerType !== "touch") return; pressMoved.current = false; clearTimeout(pressTimer.current); pressTimer.current = setTimeout(() => { if (!pressMoved.current) { suppressClick.current = true; rowMenu(entry); } }, 550); }}
-                        onPointerMove={() => { pressMoved.current = true; }}
-                        onPointerUp={() => clearTimeout(pressTimer.current)}
-                        onPointerCancel={() => clearTimeout(pressTimer.current)}
+                        onPointerDown={(event) => {
+                          if (event.pointerType !== "touch") return;
+                          pressOrigin.current = { x: event.clientX, y: event.clientY };
+                          pressMoved.current = false;
+                          clearTimeout(pressTimer.current);
+                          pressTimer.current = setTimeout(() => { if (!pressMoved.current) { suppressClick.current = true; rowMenu(entry); } }, 550);
+                        }}
+                        onPointerMove={(event) => {
+                          if (!pressOrigin.current) return;
+                          if (Math.hypot(event.clientX - pressOrigin.current.x, event.clientY - pressOrigin.current.y) > 8) {
+                            pressMoved.current = true;
+                            clearTimeout(pressTimer.current);
+                          }
+                        }}
+                        onPointerUp={() => { clearTimeout(pressTimer.current); pressOrigin.current = null; }}
+                        onPointerCancel={() => { clearTimeout(pressTimer.current); pressOrigin.current = null; }}
+                        onKeyDown={(event) => {
+                          if ((event.target as HTMLElement).closest("[data-fmact]")) return;
+                          if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); setAnchor(path); openEntry(entry); }
+                          else if (event.key === " ") { event.preventDefault(); event.stopPropagation(); selectEntry(entry, !checked); }
+                        }}
                         style={{
                           display: "flex", minWidth: 0, alignItems: "flex-start", gap: 8, padding: "6px 8px", fontSize: 14, cursor: "pointer",
                           borderBottom: "1px solid var(--lobe-color-border-secondary, transparent)",
-                          background: checked ? "var(--lobe-color-fill-secondary, rgba(127,127,127,0.10))" : active ? "var(--lobe-color-fill, rgba(127,127,127,0.16))" : undefined,
+                          background: checked ? "var(--lobe-color-fill-secondary, rgba(127,127,127,0.10))" : activeRow ? "var(--lobe-color-fill, rgba(127,127,127,0.16))" : undefined,
                         }}
                         onClick={(event) => {
                           if (suppressClick.current) { suppressClick.current = false; return; }
@@ -1232,7 +1508,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                           if (event.ctrlKey || event.metaKey) { selectEntry(entry, !checked); return; }
                           setAnchor(path);
                           if (!dir) { void openFile(ref); return; }
-                          if (window.matchMedia("(max-width: 860px)").matches) browse(path);
+                          if (window.matchMedia("(max-width: 1023.5px)").matches) browse(path);
                         }}
                         onDoubleClick={() => { if (dir) browse(path); }}>
                         <span data-fmact onClick={(event) => event.stopPropagation()} style={{ display: "inline-flex", paddingTop: 2 }}>
@@ -1244,24 +1520,34 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                             <span title={path} className={dir ? "fm-dir-name" : undefined} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{entry.name}</span>
                           </div>
                           <div style={{ display: "flex", marginLeft: 24, color: "var(--lobe-color-text-secondary)", fontSize: 12.5, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden" }}>
-                            <span>{entry.modifiedAt ? new Date(entry.modifiedAt).toLocaleString() : ""}</span>
+                            <span>{entry.modifiedAt ? timestamp(entry.modifiedAt) : ""}</span>
                             {!dir && <span> · {byteSize(entry.size ?? 0)}</span>}
                           </div>
                         </div>
                         <span data-fmact className="fm-row-acts" onClick={(event) => event.stopPropagation()} style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
                           {!dir && <ActionIcon icon={Download} size="small" title={t("下载")} aria-label={t("下载")} onClick={() => void download(ref)} />}
                           <ActionIcon icon={PenLine} size="small" title={t("重命名")} aria-label={t("重命名")} onClick={() => setNameAction({ kind: "rename", peer, directory: parentPath(path, sep), target: ref })} />
-                          <ActionIcon icon={Copy} size="small" title={t("复制副本")} aria-label={t("复制副本")} onClick={() => void duplicate(ref)} />
+                          <ActionIcon icon={Copy} size="small" title={t("创建副本")} aria-label={t("创建副本")} loading={dupBusy} disabled={dupBusy} onClick={() => void duplicate(ref)} />
                           <ActionIcon icon={Trash2} size="small" title={t("删除")} aria-label={t("删除")} onClick={() => setDeleting({ peer, items: [ref] })} />
                           <span className="fm-more-btn">
-                            <DropdownMenu placement="bottomRight" items={rowMenuItems(entry)}>
-                              <ActionIcon icon={MoreHorizontal} size="small" title={t("更多操作")} aria-label={t("更多操作")} />
-                            </DropdownMenu>
+                            <LazyRowMenu title={t("更多操作")} getItems={() => rowMenuItems(entry)} />
                           </span>
                         </span>
                       </div>
                     );
                   })}
+                  {filtered.length > ENTRY_WINDOW && (
+                    <Flexbox horizontal align="center" justify="space-between" gap={8} style={{ padding: "8px 12px", borderTop: "1px solid var(--lobe-color-border)" }}>
+                      <Text type="secondary" fontSize={12}>
+                        {truncatedEntries
+                          ? t("已显示前 {{shown}} 项（共 {{total}} 项）", { shown: ENTRY_WINDOW, total: filtered.length })
+                          : t("已显示全部 {{total}} 项", { total: filtered.length })}
+                      </Text>
+                      <Button htmlType="button" size="small" variant="ghost" onClick={() => setShowAllEntries((value) => !value)}>
+                        {truncatedEntries ? t("显示全部") : t("仅显示前 {{count}} 项", { count: ENTRY_WINDOW })}
+                      </Button>
+                    </Flexbox>
+                  )}
                 </Flexbox>
                 </div>
               </div>
@@ -1301,8 +1587,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
                       </div>
                     ))}
                   </Flexbox>
-                  {tab ? <FileViewer key={tab.id} mesh={mesh} tab={tab} limits={limits} onPatch={patchTab} onDownload={(file) => void download(file)} onSaved={() => void refresh([cwd])}
-                    registerSaver={(id, save) => { if (save) savers.current.set(id, save); else savers.current.delete(id); }}
+                  {tab ? <FileViewer key={tab.id} mesh={mesh} tab={tab} limits={limits} onPatch={patchTab} onSaveTab={saveTab} onDownload={(file) => void download(file)} onSaved={() => void refresh([cwd])}
                     peerName={(() => { const owner = peerById(peers, tab.file.peerId); return owner ? `@${owner.atName}` : tab.file.peerId; })()}
                     onCloseTab={() => closeTab(tab.id)}
                     onLocate={() => { const owner = peerById(peers, tab.file.peerId); if (owner) browse(parentPath(tab.file.path, separator(owner, tab.file.path)), tab.file.peerId); }} />
@@ -1318,41 +1603,82 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
           <Flexbox horizontal align="center" justify="space-between" gap={8} style={{ flexWrap: "wrap" }}>
             <Flexbox horizontal align="center" gap={6}>
               <Text fontSize={13}>{t("桌面通知")}</Text>
-              <Switch size="small" checked={notifyOn} aria-label={t("桌面通知")} onChange={(value) => { setNotifyOn(value); setTransferNotifyEnabled(value); if (value) void requestTransferNotify().then(setNotifyPermission); }} />
+              {notifyHelp && <HelpTip label={t("桌面通知")} help={notifyHelp} />}
+              <Switch size="small" checked={notifyOn} disabled={notifyPermission === "unsupported"} aria-label={t("桌面通知")} onChange={(value) => { setNotifyOn(value); setTransferNotifyEnabled(value); if (value) void requestTransferNotify().then(setNotifyPermission); }} />
               {notifyOn && notifyPermission === "default" && (
                 <Button htmlType="button" size="small" variant="ghost" onClick={() => void requestTransferNotify().then(setNotifyPermission)}>{t("授权通知")}</Button>
               )}
-              {notifyOn && notifyPermission === "denied" && <Text type="secondary" fontSize={12}>{t("浏览器已拒绝通知，请在站点设置中允许")}</Text>}
-              {notifyPermission === "unsupported" && <Text type="secondary" fontSize={12}>{t("当前浏览器不支持桌面通知")}</Text>}
             </Flexbox>
-            <Button htmlType="button" size="small" variant="ghost" disabled={!transfers.length} onClick={() => setTransfers([])}>{t("清除记录")}</Button>
+            <Button htmlType="button" size="small" variant="ghost" disabled={!transfers.some((row) => row.status !== "active")} onClick={clearFinishedTransfers}>{t("清除记录")}</Button>
           </Flexbox>
           {!transfers.length && <Text type="secondary" fontSize={13}>{t("暂无传输记录")}</Text>}
-                {transfers.map((row) => (
-                  <Flexbox key={row.id} horizontal align="center" gap={8} style={{ flexWrap: "wrap", borderTop: "1px solid var(--lobe-color-border)", paddingTop: 4, fontSize: 12 }}>
-                    <span title={row.title || row.label} style={{ minWidth: 0, flex: 1, wordBreak: "break-word" }}>{row.label}</span>
-                    <Tag color={row.status === "error" ? "red" : row.status === "done" ? "green" : row.status === "active" ? "blue" : "default"}>{row.status === "active" ? t("进行中") : row.status === "done" ? t("完成") : row.status === "error" ? t("失败") : t("已取消")}</Tag>
-                    <Text type="secondary" fontSize={12} style={{ fontVariantNumeric: "tabular-nums" }}>{row.done}/{row.total}</Text>
-                    {row.kind === "upload" && row.status === "active" && uploads.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => cancelUpload(row)}>{t("取消")}</Button>}
-                    {row.kind === "upload" && row.status === "error" && row.retry && <Button htmlType="button" size="small" variant="ghost" onClick={() => void retryUpload(row)}>{t("重试")}</Button>}
-                    {row.kind !== "upload" && row.status === "active" && cancelActions.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => cancelActions.current.get(row.id)?.()}>{t("取消")}</Button>}
-                    {row.kind !== "upload" && row.status === "error" && retryActions.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => retryActions.current.get(row.id)?.()}>{t("重试失败项")}</Button>}
-                    {row.detail && <span style={{ width: "100%", color: "var(--lobe-color-text-secondary)" }}>{row.detail}</span>}
-                  </Flexbox>
-                ))}
+          {transfers.map((row) => {
+            const isByteKind = row.kind === "upload" || row.kind === "download";
+            const pct = row.total > 0 ? Math.min(100, Math.round((row.done / row.total) * 100)) : 0;
+            const progressText = isByteKind
+              ? `${byteSize(row.done)} / ${row.total > 0 ? byteSize(row.total) : "—"}${row.total > 0 ? ` (${pct}%)` : ""}`
+              : `${row.done}/${row.total}`;
+            return (
+              <Flexbox key={row.id} gap={4} style={{ borderTop: "1px solid var(--lobe-color-border)", paddingTop: 6, fontSize: 12 }}>
+                <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
+                  <span title={row.title || row.label} style={{ minWidth: 0, flex: 1, wordBreak: "break-word" }}>{row.label}</span>
+                  <Tag color={row.status === "error" ? "red" : row.status === "done" ? "green" : row.status === "active" ? "blue" : "default"}>{row.status === "active" ? t("进行中") : row.status === "done" ? t("完成") : row.status === "error" ? t("失败") : t("已取消")}</Tag>
+                  <Text type="secondary" fontSize={12} style={{ fontVariantNumeric: "tabular-nums" }}>{progressText}</Text>
+                  {row.kind === "upload" && row.status === "active" && uploads.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => cancelUpload(row)}>{t("取消")}</Button>}
+                  {row.kind === "upload" && row.status === "error" && row.retry && <Button htmlType="button" size="small" variant="ghost" onClick={() => void retryUpload(row)}>{t("重试")}</Button>}
+                  {row.kind !== "upload" && row.status === "active" && cancelActions.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => cancelActions.current.get(row.id)?.()}>{t("取消")}</Button>}
+                  {row.kind !== "upload" && row.status === "error" && retryActions.current.has(row.id) && <Button htmlType="button" size="small" variant="ghost" onClick={() => retryActions.current.get(row.id)?.()}>{t("重试失败项")}</Button>}
+                </Flexbox>
+                {row.total > 0 && (isByteKind || (row.status === "active" && row.total > 1)) && (
+                  <div role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}
+                    style={{ width: "100%", height: 4, borderRadius: 2, overflow: "hidden", background: "var(--lobe-color-fill-secondary, rgba(127,127,127,0.16))" }}>
+                    <div style={{
+                      width: `${row.status === "done" ? 100 : pct}%`,
+                      height: "100%",
+                      borderRadius: 2,
+                      transition: "width 120ms linear",
+                      background: row.status === "error" ? "var(--lobe-color-error, #ff4d4f)" : row.status === "done" ? "var(--lobe-color-success, #52c41a)" : "var(--lobe-color-primary, #1677ff)",
+                    }} />
+                  </div>
+                )}
+                {row.detail && <span style={{ width: "100%", color: "var(--lobe-color-text-secondary)" }}>{row.detail}</span>}
+              </Flexbox>
+            );
+          })}
         </Flexbox>
       </Drawer>
-      <Modal open={!!askClose} onCancel={() => setAskClose(null)} title={t("未保存的修改")}
+      <Modal open={!!askCloseTab} onCancel={() => { if (!savingClose) setAskCloseQueue((queue) => queue.slice(1)); }} title={t("未保存的修改")}
         footer={(
           <>
-            <Button htmlType="button" variant="outline" onClick={() => setAskClose(null)}>{t("取消")}</Button>
-            <Button htmlType="button" variant="outline" danger onClick={() => { const target = askClose; setAskClose(null); if (target) closeTab(target.id, true); }}>{t("不保存")}</Button>
-            <Button htmlType="button" variant="primary" onClick={() => { const target = askClose; if (!target) return; void (savers.current.get(target.id)?.() ?? Promise.resolve(false)).then((ok) => { if (ok) { setAskClose(null); closeTab(target.id, true); } }); }}>{t("保存并关闭")}</Button>
+            <Button htmlType="button" variant="outline" disabled={savingClose} onClick={() => setAskCloseQueue((queue) => queue.slice(1))}>{t("取消")}</Button>
+            <Button htmlType="button" variant="outline" danger disabled={savingClose} onClick={() => {
+              const target = askCloseTab;
+              setAskCloseQueue((queue) => queue.slice(1));
+              if (target) closeTab(target.id, true);
+            }}>{t("不保存")}</Button>
+            <Button htmlType="button" variant="primary" loading={savingClose} disabled={savingClose} onClick={() => {
+              const target = askCloseTab;
+              if (!target) return;
+              setSavingClose(true);
+              void saveTab(target).then((failure) => {
+                if (failure) { setError(failure); return; }
+                setMessage(uiMessage("文件已保存"));
+                setAskCloseQueue((queue) => queue.slice(1));
+                closeTab(target.id, true);
+              }).finally(() => setSavingClose(false));
+            }}>{savingClose ? t("保存中…") : t("保存并关闭")}</Button>
           </>
         )}>
-        <Text fontSize={14}>{t("「{{name}}」有未保存的修改，关闭前要保存吗？", { name: askClose?.file.name ?? "" })}</Text>
+        <Text fontSize={14}>{t("「{{name}}」有未保存的修改，关闭前要保存吗？", { name: askCloseTab?.file.name ?? "" })}</Text>
       </Modal>
-      <Modal open={keysHelp} onCancel={() => setKeysHelp(false)} title={t("文件快捷键")} footer={null}>
+      <Modal open={keysHelp} onCancel={() => setKeysHelp(false)}
+        title={(
+          <Flexbox horizontal align="center" gap={6}>
+            <span>{t("文件快捷键")}</span>
+            <HelpTip label={t("文件快捷键")} help={t("输入框与弹窗打开时保留原生编辑键，快捷键不生效。")} />
+          </Flexbox>
+        )}
+        footer={null}>
         <Flexbox gap={6}>
           {[[t("打开"), "Enter"], [t("重命名"), "F2"], [t("删除"), "Delete"], [t("剪切 / 复制 / 粘贴"), "Ctrl/⌘ + X / C / V"], [t("上一项 / 下一项"), "↑ / ↓"], [t("切换目录树 / 列表 / 预览显隐"), "G then T / L / P"], [t("循环聚焦各栏"), "G then F"], [t("快捷键帮助"), "?"]].map(([label, keys]) => (
             <Flexbox key={label} horizontal justify="space-between" gap={12}>
@@ -1360,7 +1686,6 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
               <Text fontSize={13} type="secondary">{keys}</Text>
             </Flexbox>
           ))}
-          <Text type="secondary" fontSize={12}>{t("输入框与弹窗打开时保留原生编辑键，快捷键不生效。")}</Text>
         </Flexbox>
       </Modal>
       {nameAction && <NameDialog title={nameAction.kind === "rename" ? t("重命名") : nameAction.kind === "new-dir" ? t("新建文件夹") : t("新建文件")}
@@ -1371,8 +1696,8 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
           ? t("删除选中的 {{count}} 项（{{names}}{{more}}）？此操作不可撤销。", { count: deleting.items.length, names: deleting.items.map((item) => baseName(item.path, separator(deleting.peer, item.path))).slice(0, 8).join("、"), more: deleting.items.length > 8 ? t(" 等") : "" })
           : t("删除 {{path}} ？此操作不可撤销。", { path: deleting.items[0]?.path ?? "" })}
         action={() => remove(deleting)} onClose={() => setDeleting(null)} />}
-      {pending && !pending.cross && <SamePeerDestinationDialog peer={peerById(peers, pending.sourcePeer) ?? peer} mode={pending.mode} count={pending.items.length}
-        initialPath={pending.target?.path ?? cwd} root={treeRootFor(peerById(peers, pending.sourcePeer) ?? peer, pending.target?.path ?? cwd, home)} cache={cache} load={load}
+      {pending && !pending.cross && samePeerSource && <SamePeerDestinationDialog peer={samePeerSource} mode={pending.mode} count={pending.items.length}
+        initialPath={samePeerDir} root={treeRootFor(samePeerSource, samePeerDir, samePeerHome, treeRoots[samePeerSource.serverId] ?? "")} cache={cache} load={load}
         onSubmit={(path) => { const value = pending; setPending(null); void samePeerMove(path, value.mode, value.items, peerById(peers, value.sourcePeer)); }} onClose={() => setPending(null)} />}
       {pending && pending.cross && <CrossPeerDestinationDialog source={peerById(peers, pending.sourcePeer) ?? peer} mode={pending.mode} items={pending.items} preferred={pending.target}
         rows={peers.filter((item) => item.serverId !== pending.sourcePeer)}

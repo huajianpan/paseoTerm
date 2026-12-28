@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, HardDrive, MoreHorizontal, X } from "lucide-react";
+import { ChevronDown, ChevronRight, MoreHorizontal, X } from "lucide-react";
 import { ActionIcon, Block, Button, Flexbox, Text, type ContextMenuItem } from "@lobehub/ui";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
 import { Feedback } from "@/components/page-tools";
 import type { Peer } from "@/hooks/use-peers";
 import { errorMessage } from "@/lib/api";
-import { baseName, directoryKey, fileKindOf, joinPath, parentPath, separator, type Directory, type FileEntry } from "@/lib/files";
+import { directoryKey, fileKindOf, joinPath, separator, type Directory, type FileEntry } from "@/lib/files";
 
 type Root = { peer: Peer; paths: string[]; target?: boolean };
 const TREE_KEY = "mesh.fm.tree.expanded.v1";
@@ -41,12 +42,38 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [menuState, setMenuState] = useState<{ items: ContextMenuItem[]; x: number; y: number }>();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!menuState) { setMenuPos(null); return; }
+    const rect = menuRef.current?.getBoundingClientRect();
+    const width = rect?.width || 240;
+    const height = rect?.height || 280;
+    setMenuPos({
+      left: Math.max(8, Math.min(menuState.x, window.innerWidth - width - 8)),
+      top: Math.max(8, Math.min(menuState.y, window.innerHeight - height - 8)),
+    });
+  }, [menuState]);
   useEffect(() => {
     if (!menuState) return;
     const close = () => setMenuState(undefined);
+    const onScroll = (event: Event) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
     window.addEventListener("pointerdown", close);
     window.addEventListener("resize", close);
-    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("resize", close); };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [menuState]);
   const boxRef = useRef<HTMLDivElement>(null);
   const rootKey = roots.map((root) => `${root.peer.serverId}:${root.paths.join("|")}`).join(";");
@@ -153,6 +180,9 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
         </Flexbox>}
         <Feedback inline error={error} />
         <div ref={boxRef} className="fm-tree-scroll" style={{ maxHeight: "max(200px, calc(100dvh - 320px))", overflowY: "auto", minWidth: 0 }}>
+          {!hideRoot && !sections.length && (
+            <Text type="secondary" fontSize={12} style={{ display: "block", padding: "8px 4px" }}>{t("未打开目录树，可点击上方按钮添加")}</Text>
+          )}
           {sections.map(({ peer, target, rows }) => {
             const isFolded = folded.has(peer.serverId);
             return (
@@ -169,7 +199,10 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
                   const key = directoryKey(peer.serverId, path);
                   const isDir = kind === "directory";
                   const active = selected.peerId === peer.serverId && selected.path === path;
-                  const menu = menuFor?.(peer, path, { isRoot: level === 0, target, kind });
+                  const openRowMenu = menuFor ? (x: number, y: number) => {
+                    const items = menuFor(peer, path, { isRoot: level === 0, target, kind });
+                    if (items?.length) setMenuState({ items, x, y });
+                  } : undefined;
                   const entry: FileEntry = { name: label, kind: kind as FileEntry["kind"] };
                   const cut = isCut?.(peer.serverId, path) ?? false;
                   return (
@@ -179,7 +212,7 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
                       className={cut ? "mesh-fm-cut" : undefined}
                       style={{ minWidth: 0, paddingInlineStart: `${Math.min(level, 12) * 14}px`, background: active ? "var(--lobe-color-fill-secondary, rgba(127,127,127,0.10))" : undefined, borderRadius: 6, minHeight: 30 }}
                       draggable={!!onDragNode} onDragStart={(event) => onDragNode?.(event, peer, path, kind)}
-                      onContextMenu={menu ? (event) => { event.preventDefault(); event.stopPropagation(); setMenuState({ items: menu, x: event.clientX, y: event.clientY }); } : undefined}
+                      onContextMenu={openRowMenu ? (event) => { event.preventDefault(); event.stopPropagation(); openRowMenu(event.clientX, event.clientY); } : undefined}
                       onDragOver={(event) => { if (onDrop && isDir) event.preventDefault(); }} onDrop={isDir ? (event) => onDrop?.(event, peer.serverId, path) : undefined}>
                       {isDir
                         ? <ActionIcon icon={open ? ChevronDown : ChevronRight} size="small" title={`${open ? t("折叠") : t("展开")} ${label}`} aria-label={`${open ? t("折叠") : t("展开")} ${label}`} aria-expanded={open} onClick={() => toggle(peer, path, open)} />
@@ -192,9 +225,9 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
                           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.6, paddingBottom: 1 }}>{label}</span>
                         </span>
                       </Button>
-                      {menu && (
+                      {openRowMenu && (
                         <ActionIcon icon={MoreHorizontal} size="small" title={t("{{name}} 操作", { name: label })} aria-label={t("{{name}} 操作", { name: label })}
-                          onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setMenuState({ items: menu, x: rect.right, y: rect.bottom }); }} />
+                          onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); openRowMenu(rect.right, rect.bottom); }} />
                       )}
                     </Flexbox>
                   );
@@ -204,19 +237,40 @@ export function FileTree({ roots, cache, selected, onOpen, onOpenEntry, onRemove
           })}
         </div>
       </Flexbox>
-      {menuState && (
-        <div role="menu" onPointerDown={(event) => event.stopPropagation()}
-          style={{ position: "fixed", zIndex: 15000, left: Math.max(8, Math.min(menuState.x, window.innerWidth - 248)), top: Math.max(8, Math.min(menuState.y, window.innerHeight - 420)), width: 240, maxHeight: "min(60dvh, 26rem)", overflowY: "auto", padding: 6, borderRadius: 12, border: "1px solid var(--lobe-color-border)", background: "var(--lobe-color-bg-container)", boxShadow: "0 12px 32px rgb(0 0 0 / 18%)" }}>
-          {menuState.items.filter(Boolean).map((item, index) => item && "type" in item && item.type === "divider"
-            ? <div key={index} style={{ height: 1, margin: "5px 4px", background: "var(--lobe-color-border)" }} />
-            : (
-              <button key={String(item && "key" in item ? item.key : index)} type="button" role="menuitem"
-                style={{ display: "block", width: "100%", padding: "7px 10px", border: "none", borderRadius: 8, background: "transparent", color: item && "danger" in item && item.danger ? "var(--lobe-color-error)" : "var(--lobe-color-text)", fontSize: 13, textAlign: "left", cursor: "pointer" }}
-                onClick={(event) => { setMenuState(undefined); if (item && "onClick" in item) item.onClick?.(event as never); }}>
+      {menuState && createPortal(
+        <div ref={menuRef} role="menu" onPointerDown={(event) => event.stopPropagation()}
+          style={{
+            position: "fixed", zIndex: 15000,
+            left: menuPos?.left ?? Math.max(8, Math.min(menuState.x, window.innerWidth - 248)),
+            top: menuPos?.top ?? Math.max(8, Math.min(menuState.y, window.innerHeight - 280)),
+            width: 240, maxHeight: "min(60dvh, 26rem)", overflowY: "auto", padding: 6, borderRadius: 12,
+            border: "1px solid var(--lobe-color-border)", background: "var(--lobe-color-bg-container)", boxShadow: "0 12px 32px rgb(0 0 0 / 18%)",
+          }}>
+          {menuState.items.filter(Boolean).map((item, index) => {
+            if (item && "type" in item && item.type === "divider") {
+              return <div key={index} style={{ height: 1, margin: "5px 4px", background: "var(--lobe-color-border)" }} />;
+            }
+            const disabled = !!(item && "disabled" in item && item.disabled);
+            const danger = !!(item && "danger" in item && item.danger);
+            return (
+              <button key={String(item && "key" in item ? item.key : index)} type="button" role="menuitem" disabled={disabled}
+                style={{
+                  display: "block", width: "100%", padding: "7px 10px", border: "none", borderRadius: 8, background: "transparent",
+                  color: disabled ? "var(--lobe-color-text-secondary)" : danger ? "var(--lobe-color-error)" : "var(--lobe-color-text)",
+                  opacity: disabled ? 0.45 : 1,
+                  fontSize: 13, textAlign: "left", cursor: disabled ? "not-allowed" : "pointer",
+                }}
+                onClick={(event) => {
+                  if (disabled) return;
+                  setMenuState(undefined);
+                  if (item && "onClick" in item) item.onClick?.(event as never);
+                }}>
                 {item && "label" in item ? item.label : ""}
               </button>
-            ))}
-        </div>
+            );
+          })}
+        </div>,
+        document.body,
       )}
     </Block>
   );

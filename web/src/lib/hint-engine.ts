@@ -174,11 +174,16 @@ export function createHintEngine(catalogs: HintCatalog[]): HintEngine {
     }
   }
 
-  function rootByToken(token: string) {
-    for (const root of roots) {
-      if (root.token === token || root.aliases.includes(token)) return root;
+  const aliasByTokenMap = new Map<string, NormalNode>();
+  for (const root of roots) {
+    for (const alias of root.aliases) {
+      if (!rootByTokenMap.has(alias) && !aliasByTokenMap.has(alias)) aliasByTokenMap.set(alias, root);
     }
-    return null;
+  }
+  const pluginCache = new Map<string, { name: string; node: NormalNode }[]>();
+
+  function rootByToken(token: string) {
+    return rootByTokenMap.get(token) ?? aliasByTokenMap.get(token) ?? null;
   }
 
   function visibleFlags(node: NormalNode | null) {
@@ -207,11 +212,15 @@ export function createHintEngine(catalogs: HintCatalog[]): HintEngine {
   }
 
   function plugins(host: string) {
-    return roots
+    let cached = pluginCache.get(host);
+    if (cached) return cached;
+    cached = roots
       .filter((root) => root.token.startsWith(host + "-"))
       .map((node) => ({ name: node.token.slice(host.length + 1), node }))
       .filter((plugin) => plugin.name)
-      .sort((left, right) => left.name < right.name ? -1 : 1);
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    pluginCache.set(host, cached);
+    return cached;
   }
 
   function childByToken(node: NormalNode, token: string) {

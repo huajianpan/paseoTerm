@@ -1,7 +1,6 @@
-import { ActionIcon, Block, Button, Flexbox, Input, InputPassword, Select, Switch, Table, Tabs, Tag, Text } from "@lobehub/ui";
+import { ActionIcon, Block, Button, Flexbox, Input, InputPassword, Select, Switch, Table, Tabs, Tag, Text, Tooltip } from "@lobehub/ui";
 import { ArrowLeftRight, ArrowUpRight, Pencil, Trash2 } from "lucide-react";
-import { useEffect } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Choice, ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
@@ -11,20 +10,18 @@ import type { Peer } from "@/hooks/use-peers";
 import { Feedback } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
 import { useBusRefresh } from "@/hooks/use-bus-refresh";
-import { api } from "@/lib/api";
+import { useCompactScreen } from "@/hooks/use-compact";
+import { api, errorMessage } from "@/lib/api";
 
 type SvcSettings = { autoForward: boolean; autoPublic: boolean; serviceDomains: string[]; platformDomain: string };
 type SvcDraft = SvcSettings;
 
-function SettingRow({ label, help, checked, onChange, tip = false }: { label: string; help: string; checked: boolean; onChange: (value: boolean) => void; tip?: boolean }) {
+function SettingRow({ label, help, checked, onChange }: { label: string; help: string; checked: boolean; onChange: (value: boolean) => void }) {
   return (
-    <Flexbox gap={4}>
-      <Flexbox horizontal align="center" gap={8} style={{ minHeight: 40 }}>
-        <Switch checked={checked} onChange={onChange} />
-        <Text fontSize={14}>{label}</Text>
-        {tip && <HelpTip label={label} help={help} />}
-      </Flexbox>
-      {!tip && <Text type="secondary" fontSize={12}>{help}</Text>}
+    <Flexbox horizontal align="center" gap={8} style={{ minHeight: 40, flexWrap: "wrap" }}>
+      <Switch checked={checked} onChange={onChange} />
+      <Text fontSize={14}>{label}</Text>
+      <HelpTip label={label} help={help} />
     </Flexbox>
   );
 }
@@ -34,6 +31,7 @@ export function ServicePanel() {
   const resource = useResource<{ settings: SvcSettings }>("/api/services/settings");
   const save = useAction();
   const [draft, setDraft] = useState<SvcDraft | null>(null);
+  const [activeTab, setActiveTab] = useState("platform");
   const emit = useBusRefresh(["svc-settings:changed"], resource.reload);
   const settings = resource.data?.settings ?? null;
   const current = draft ?? settings;
@@ -41,14 +39,18 @@ export function ServicePanel() {
     if (!current) return;
     setDraft({ ...current, ...patch });
   };
+  const showOuterSave = activeTab !== "preview" || (!!draft && draft.autoPublic !== settings?.autoPublic);
 
   return (
     <Block variant="outlined" padding={16}>
       <Flexbox gap={12}>
-        <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{t("服务全局设置")}</Text>
-        <Text type="secondary" fontSize={13}>
-          {t("登录后可直接打开任意端口（/svc/设备/端口），无需登记。端口清单打开服务页时自动探测一次，也可手动刷新，不做后台扫描。未登录访客默认打不开，只有设为「公开」的端口可以。公开判定优先级：端口设置 > 设备设置 > 全局默认。")}
-        </Text>
+        <Flexbox horizontal align="center" gap={6}>
+          <Text as="h2" fontSize={15} strong style={{ margin: 0 }}>{t("服务全局设置")}</Text>
+          <HelpTip
+            label={t("服务全局设置")}
+            help={t("登录后可直接打开任意端口（/svc/设备/端口），无需登记。端口清单打开服务页时自动探测一次，也可手动刷新，不做后台扫描。未登录访客默认打不开，只有设为「公开」的端口可以。公开判定优先级：端口设置 > 设备设置 > 全局默认。")}
+          />
+        </Flexbox>
         <Feedback inline error={resource.error} />
         <Feedback error={save.error} message={save.message} />
         {!current && !resource.error && <Text type="secondary" fontSize={13}>{t("正在加载…")}</Text>}
@@ -61,7 +63,8 @@ export function ServicePanel() {
               onChange={(value) => update({ autoPublic: value })}
             />
             <Tabs
-              defaultActiveKey="platform"
+              activeKey={activeTab}
+              onChange={setActiveTab}
               items={[
                 { key: "platform", label: t("平台主域名"), children: (
             <Field
@@ -96,26 +99,28 @@ export function ServicePanel() {
                 { key: "preview", label: t("预览hash域名"), children: <PreviewHashPanel bare /> },
               ]}
             />
-            <Flexbox horizontal gap={8}>
-              <Button
-                htmlType="button" variant="primary" loading={save.busy} disabled={save.busy || !draft}
-                onClick={() => void save.perform(async () => {
-                  if (!draft) return;
-                  await api("/api/services/settings", "PUT", {
-                    autoForward: draft.autoForward,
-                    autoPublic: draft.autoPublic,
-                    platformDomain: draft.platformDomain.trim(),
-                    serviceDomains: draft.serviceDomains.map((d) => d.trim()).filter(Boolean),
-                  });
-                  setDraft(null);
-                  resource.reload();
-                  emit("svc-settings:changed");
-                  emit("services:changed");
-                }, t("服务全局设置已保存"))}
-              >
-                {t("保存")}
-              </Button>
-            </Flexbox>
+            {showOuterSave && (
+              <Flexbox horizontal gap={8}>
+                <Button
+                  htmlType="button" variant="primary" loading={save.busy} disabled={save.busy || !draft}
+                  onClick={() => void save.perform(async () => {
+                    if (!draft) return;
+                    await api("/api/services/settings", "PUT", {
+                      autoForward: draft.autoForward,
+                      autoPublic: draft.autoPublic,
+                      platformDomain: draft.platformDomain.trim(),
+                      serviceDomains: draft.serviceDomains.map((d) => d.trim()).filter(Boolean),
+                    });
+                    setDraft(null);
+                    resource.reload();
+                    emit("svc-settings:changed");
+                    emit("services:changed");
+                  }, t("服务全局设置已保存"))}
+                >
+                  {t("保存")}
+                </Button>
+              </Flexbox>
+            )}
           </>
         )}
       </Flexbox>
@@ -138,6 +143,7 @@ type DeploymentsData = { deployments: Deployment[]; page: number; perPage: numbe
 
 export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
   const { t } = useTranslation();
+  const compact = useCompactScreen();
   const resource = useResource<PreviewData>("/api/preview-hash");
   const peersRes = useResource<{ peers: PeerLite[] }>("/api/peers");
   const act = useAction();
@@ -169,6 +175,17 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
   const [formOpen, setFormOpen] = useState(false);
   const [convertTarget, setConvertTarget] = useState<PreviewMapping | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PreviewMapping | null>(null);
+  const [confirmClearToken, setConfirmClearToken] = useState(false);
+  const servicesReq = useRef(0);
+  const servicesAbort = useRef<AbortController | null>(null);
+  const deployReq = useRef(0);
+  const deployAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    servicesAbort.current?.abort();
+    deployAbort.current?.abort();
+  }, []);
+
   const showCleaned = (rows?: CleanedHash[]) => {
     if (rows?.length) { setCleanedHashes(rows); resource.reload(); emit("preview-hash:changed"); emit("services:changed"); }
   };
@@ -177,12 +194,15 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
   }, [data?.autoLeaseDays]);
   useEffect(() => {
     if (!data?.cf?.configured) { setDeploymentHashes([]); return; }
-    void api<{ deploymentHashes?: { hash: string }[]; cleaned?: CleanedHash[] }>("/api/preview-hash/options?cleanup=1", "GET")
+    const controller = new AbortController();
+    void api<{ deploymentHashes?: { hash: string }[]; cleaned?: CleanedHash[] }>("/api/preview-hash/options?cleanup=1", "GET", undefined, controller.signal)
       .then((answer) => {
+        if (controller.signal.aborted) return;
         setDeploymentHashes((answer.deploymentHashes ?? []).map((d) => d.hash));
         showCleaned(answer.cleaned);
       })
       .catch(() => {});
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.cf?.configured]);
 
@@ -193,25 +213,47 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
   const configuredHashes = new Set((data?.mappings ?? []).map((m) => m.hash));
 
   const loadDeployments = async (page: number) => {
+    deployAbort.current?.abort();
+    const controller = new AbortController();
+    deployAbort.current = controller;
+    const req = ++deployReq.current;
     setDeployBusy(true); setDeployError("");
     try {
-      const answer = await api<DeploymentsData>(`/api/preview-hash/deployments?page=${page}&per_page=10`, "GET");
+      const answer = await api<DeploymentsData>(`/api/preview-hash/deployments?page=${page}&per_page=10`, "GET", undefined, controller.signal);
+      if (controller.signal.aborted || req !== deployReq.current) return;
       setDeployments(answer); setDeployPage(answer.page); showCleaned(answer.cleaned);
     } catch (error) {
-      setDeployError(error instanceof Error ? error.message : String(error));
-    } finally { setDeployBusy(false); }
+      if (!controller.signal.aborted && req === deployReq.current) {
+        setDeployError(errorMessage(error));
+      }
+    } finally {
+      if (req === deployReq.current) {
+        deployAbort.current = null;
+        setDeployBusy(false);
+      }
+    }
   };
 
-  const loadServices = async (id: string) => {
+  const loadServices = async (id: string): Promise<boolean> => {
+    servicesAbort.current?.abort();
+    const req = ++servicesReq.current;
     setPeerId(id); setServiceId(""); setServiceKey("");
-    if (!id) { setServices([]); return; }
-    const answer = await api<{ services: SvcLite[]; candidates?: { port: number; process?: string }[] }>(`/api/peers/${encodeURIComponent(id)}/services`, "GET").catch(() => null);
+    if (!id) { setServices([]); return true; }
+    const controller = new AbortController();
+    servicesAbort.current = controller;
+    const answer = await api<{ services: SvcLite[]; candidates?: { port: number; process?: string }[] }>(`/api/peers/${encodeURIComponent(id)}/services`, "GET", undefined, controller.signal).catch(() => null);
+    if (controller.signal.aborted || req !== servicesReq.current) return false;
     const marks = answer?.services ?? [];
     const cand = (answer?.candidates ?? []).filter((c) => !marks.some((m) => m.port === c.port))
       .map((c) => ({ name: "", port: c.port }));
     setServices([...marks, ...cand]);
+    return true;
   };
-  const resetForm = () => { setHash(""); setPort(""); setServiceId(""); setServiceKey(""); setNote(""); setEditingId(""); setPeerId(""); setServices([]); };
+  const resetForm = () => {
+    servicesAbort.current?.abort();
+    servicesReq.current += 1;
+    setHash(""); setPort(""); setServiceId(""); setServiceKey(""); setNote(""); setEditingId(""); setPeerId(""); setServices([]);
+  };
   const saveMapping = () => void act.perform(async () => {
     const pickedHash = hash.trim().toLowerCase();
     const existingUnlinked = !editingId
@@ -221,8 +263,8 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
       hash: pickedHash, peerId, port: port ? Number(port) : null, serviceId, note: note.trim(), enabled: true,
     });
     resetForm(); setFormOpen(false); resource.reload(); emit("preview-hash:changed"); emit("services:changed");
-    if (answer.disabledConflict) act.setMessage(t("同一 hash 的旧启用记录已自动停用"));
-  }, t("预览 hash 映射已保存"));
+    act.setMessage(answer.disabledConflict ? t("同一 hash 的旧启用记录已自动停用") : t("预览 hash 映射已保存"));
+  });
 
   const content = (
       <Flexbox gap={12}>
@@ -257,7 +299,6 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
               }, t("自动分配租约已保存"))}>{t("保存租约")}</Button>
             </Flexbox>
             <SettingRow
-              tip
               label={t("池满时抢占最久未访问")}
               help={t("自动分配时先用部署记录里未绑定的 hash，再回收过期租约；池子仍满且此开关开启时，抢占最久未访问的自动分配租约（解除原服务关联，把 hash 分给新服务，原服务下次自动分配会重新领一个）。手动映射永不抢占。关闭时池满直接提示失败。")}
               checked={data.autoPreempt !== false}
@@ -273,7 +314,6 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                   : <Tag>{t("未配置")}</Tag>}
                 <HelpTip label={t("Cloudflare API Token（只读部署记录）")} help={t("配置一次后，平台在服务端用它读取 Pages 项目的部署记录，自动列出可用的预览 hash，不用再去控制台复制。Token 只保存在服务端，不会下发到浏览器，界面只显示掩码。请只给最小权限：在 Cloudflare 控制台「我的个人资料 → API 令牌 → 创建令牌 → 自定义令牌」中，只添加 Account → Cloudflare Pages → Read 一项权限，并把账号资源限定为当前账号。不要使用 Global API Key，也不要给编辑/部署权限。")} />
               </Flexbox>
-              <Text type="secondary" fontSize={12}>{t("请只给最小权限：自定义令牌只添加 Account → Cloudflare Pages → Read（查看部署记录），账号资源限定为当前账号；不要用 Global API Key，不要给编辑权限。")}</Text>
               <Flexbox horizontal gap={8} style={{ flexWrap: "wrap" }}>
                 <div style={{ flex: "1 1 12rem" }}>
                   <Field label={t("Cloudflare 账号 ID")}><Input value={cfAccountId} spellCheck={false} onChange={(e) => { setCfTouched(true); setCfAccountId(e.target.value); }} /></Field>
@@ -282,21 +322,26 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                   <Field label={t("Pages 项目名")}><Input value={cfProject} spellCheck={false} onChange={(e) => { setCfTouched(true); setCfProject(e.target.value); }} /></Field>
                 </div>
                 <div style={{ flex: "1 1 14rem" }}>
-                  <Field label={t("API Token")} help={data.cf?.configured ? t("留空表示不修改已保存的 Token") : undefined}>
-                    <InputPassword value={cfToken} autoComplete="off" placeholder={data.cf?.configured ? data.cf.tokenHint : ""} onChange={(e) => { setCfTouched(true); setCfToken(e.target.value); }} />
+                  <Field label={t("API Token")} help={data.cf?.tokenHint ? t("留空表示不修改已保存的 Token") : undefined}>
+                    <InputPassword value={cfToken} autoComplete="off" placeholder={data.cf?.tokenHint || ""} onChange={(e) => { setCfTouched(true); setCfToken(e.target.value); }} />
                   </Field>
                 </div>
               </Flexbox>
               <Flexbox horizontal justify="flex-end" gap={8} style={{ flexWrap: "wrap" }}>
-                {!!data.cf?.configured && (
-                  <Button htmlType="button" variant="outline" loading={act.busy} onClick={() => void act.perform(async () => {
-                    await api("/api/preview-hash/cf-config", "PUT", { accountId: cfAccountId.trim(), project: cfProject.trim(), clearToken: true });
-                    setCfToken(""); setCfTouched(false); setDeployments(null); setDeploymentsOpen(false); resource.reload();
-                  }, t("Token 已清除"))}>{t("清除 Token")}</Button>
+                {!!data.cf?.tokenHint && (
+                  <Button htmlType="button" variant="outline" disabled={act.busy} onClick={() => setConfirmClearToken(true)}>{t("清除 Token")}</Button>
                 )}
-                <Button htmlType="button" variant="outline" disabled={!data.cf?.configured} onClick={() => { setSelectedHashes([]); setDeploymentsOpen(true); void loadDeployments(1); }}>
-                  {t("获取部署记录")}
-                </Button>
+                {data.cf?.configured ? (
+                  <Button htmlType="button" variant="outline" onClick={() => { setSelectedHashes([]); setDeploymentsOpen(true); void loadDeployments(1); }}>
+                    {t("获取部署记录")}
+                  </Button>
+                ) : (
+                  <Tooltip title={t("请先配置并保存 Cloudflare 账号 ID、Pages 项目名与 API Token")}>
+                    <span style={{ display: "inline-flex" }}>
+                      <Button htmlType="button" variant="outline" disabled>{t("获取部署记录")}</Button>
+                    </span>
+                  </Tooltip>
+                )}
                 <Button htmlType="button" variant="primary" loading={act.busy} disabled={act.busy} onClick={() => void act.perform(async () => {
                   await api("/api/preview-hash/cf-config", "PUT", { accountId: cfAccountId.trim(), project: cfProject.trim(), token: cfToken.trim() });
                   setCfToken(""); setCfTouched(false); resource.reload();
@@ -314,7 +359,7 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                       const answer = await api<{ added: number; skipped: number }>("/api/preview-hash/import", "POST", { hashes: selectedHashes });
                       setSelectedHashes([]); resource.reload(); emit("preview-hash:changed"); emit("services:changed");
                       act.setMessage(t("已添加 {{added}} 条 hash 记录，跳过 {{skipped}} 条已配置", { added: answer.added, skipped: answer.skipped }));
-                    }, t("预览 hash 映射已保存"))}>
+                    })}>
                       {t("添加所选 hash")} ({selectedHashes.length})
                     </Button>
                   </>
@@ -403,19 +448,31 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                     </Flexbox>
                   ) },
                   { title: t("备注"), dataIndex: "note", width: 110, ellipsis: true, render: (value: string) => <span title={value} style={{ whiteSpace: "nowrap" }}>{value}</span> },
-                  { title: t("操作"), width: 200, fixed: "right", render: (_value, m) => (
+                  { title: t("操作"), width: 200, fixed: compact ? undefined : "right", render: (_value, m) => (
                     <Flexbox horizontal align="center" gap={6} style={{ flexWrap: "nowrap" }}>
-                      <Switch checked={m.enabled} disabled={!m.complete} onChange={(value) => void act.perform(async () => {
-                        const answer = await api<{ disabledConflict?: number }>(`/api/preview-hash/${m.id}`, "PATCH", {
-                          hash: m.hash, peerId: m.peerId, port: m.port || null, serviceId: m.serviceId, note: m.note, enabled: value,
-                        });
-                        resource.reload(); emit("preview-hash:changed"); emit("services:changed");
-                        if (answer.disabledConflict) act.setMessage(t("同一 hash 的旧启用记录已自动停用"));
-                      })} />
-                      <ActionIcon icon={ArrowLeftRight} size="small" title={t("转换")} aria-label={t("转换")} disabled={!m.complete} onClick={() => setConvertTarget(m)} />
+                      {m.complete ? (
+                        <Switch checked={m.enabled} onChange={(value) => void act.perform(async () => {
+                          const answer = await api<{ disabledConflict?: number }>(`/api/preview-hash/${m.id}`, "PATCH", {
+                            hash: m.hash, peerId: m.peerId, port: m.port || null, serviceId: m.serviceId, note: m.note, enabled: value,
+                          });
+                          resource.reload(); emit("preview-hash:changed"); emit("services:changed");
+                          if (answer.disabledConflict) act.setMessage(t("同一 hash 的旧启用记录已自动停用"));
+                        })} />
+                      ) : (
+                        <Tooltip title={t("请先编辑并关联设备与端口后再启用")}>
+                          <span style={{ display: "inline-flex" }}><Switch checked={m.enabled} disabled /></span>
+                        </Tooltip>
+                      )}
+                      {m.complete ? (
+                        <ActionIcon icon={ArrowLeftRight} size="small" title={t("转换")} aria-label={t("转换")} onClick={() => setConvertTarget(m)} />
+                      ) : (
+                        <Tooltip title={t("请先编辑并关联设备与端口后再转换")}>
+                          <span style={{ display: "inline-flex" }}><ActionIcon icon={ArrowLeftRight} size="small" aria-label={t("转换")} disabled /></span>
+                        </Tooltip>
+                      )}
                       <ActionIcon icon={Pencil} size="small" title={t("编辑")} aria-label={t("编辑")} onClick={() => {
-                        setEditingId(m.id); setHash(m.hash); setPort(String(m.port)); setNote(m.note); setFormOpen(true);
-                        void loadServices(m.peerId).then(() => { setServiceId(m.serviceId); setServiceKey(m.serviceId); });
+                        setEditingId(m.id); setHash(m.hash); setPort(m.port ? String(m.port) : ""); setNote(m.note); setFormOpen(true);
+                        void loadServices(m.peerId).then((ok) => { if (ok) { setServiceId(m.serviceId); setServiceKey(m.serviceId); } });
                       }} />
                       <ActionIcon icon={Trash2} size="small" title={t("删除")} aria-label={t("删除")} danger onClick={() => setDeleteTarget(m)} />
                     </Flexbox>
@@ -429,7 +486,12 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
             <Modal
               open={formOpen}
               onCancel={() => { if (!act.busy) { setFormOpen(false); resetForm(); } }}
-              title={editingId ? t("编辑映射") : t("添加映射")}
+              title={(
+                <Flexbox horizontal align="center" gap={6}>
+                  <span>{editingId ? t("编辑映射") : t("添加映射")}</span>
+                  <HelpTip label={editingId ? t("编辑映射") : t("添加映射")} help={t("只填 hash 也能保存（未完成记录不能启用，可在服务菜单里被选择关联）。选择已设置的服务时按记录 id 关联：服务那边改了端口，这边自动跟随；改 hash，服务那边自动看到新 hash。")} />
+                </Flexbox>
+              )}
               width="min(100vw - 2rem, 52rem)"
               footer={(
                 <>
@@ -534,9 +596,22 @@ export function PreviewHashPanel({ bare = false }: { bare?: boolean } = {}) {
                   <Field label={t("备注")}><Input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></Field>
                 </div>
               </Flexbox>
-              <Text type="secondary" fontSize={12}>{t("只填 hash 也能保存（未完成记录不能启用，可在服务菜单里被选择关联）。选择已设置的服务时按记录 id 关联：服务那边改了端口，这边自动跟随；改 hash，服务那边自动看到新 hash。")}</Text>
             </Flexbox>
             </Modal>
+            {confirmClearToken && (
+              <ConfirmAction
+                title={t("清除 Cloudflare API Token")}
+                description={t("清除已保存的 Cloudflare API Token？清除后将无法获取部署记录或自动分配新 hash，已有映射不受影响。")}
+                label={t("确认清除")}
+                onClose={() => setConfirmClearToken(false)}
+                action={async () => {
+                  await api("/api/preview-hash/cf-config", "PUT", { accountId: cfAccountId.trim(), project: cfProject.trim(), clearToken: true });
+                  setCfToken(""); setCfTouched(false); setDeployments(null); setDeploymentsOpen(false);
+                  resource.reload(); emit("preview-hash:changed"); emit("services:changed");
+                  act.setMessage(t("Token 已清除"));
+                }}
+              />
+            )}
             {!!convertTarget && (
               <ConfirmAction
                 title={t("转换")}

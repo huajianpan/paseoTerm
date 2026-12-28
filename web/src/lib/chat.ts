@@ -27,7 +27,7 @@ export type Approval = {
 export type RecentApproval = { runId: string; peerAt: string; tool: string; summary: string; decision: string; createdAt: number };
 export type Workspace = { runs: Run[]; tasks: Task[]; pending: Approval[]; recent: RecentApproval[] };
 export type Attachment = { name: string; size: number; to: { peer: string; name: string; path: string }[]; failed: string[] };
-export type Completion = { value: string; description: string; category: string; usage?: string; snippetId?: string; online?: boolean; peer?: Peer };
+export type Completion = { value: string; label?: string; description: string; category: string; usage?: string; snippetId?: string; online?: boolean; peer?: Peer };
 export type ChatAvatars = Partial<Record<"user" | "cloud", string>>;
 export const CHAT_AVATARS_PATH = "/api/chat-avatars";
 export type RunStripPreferences = { showSource: boolean; maxRuns: number };
@@ -107,24 +107,31 @@ export function approvalGroups(items: Approval[]) {
 }
 
 export function mentionScope(text: string, peers: Peer[], deviceScope: string[] | null = null) {
-  const mentions = Array.from(text.matchAll(/@([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)/g), (match) => match[1]);
+  const mentions = Array.from(text.matchAll(/@([\p{L}\p{N}_-]+(?::[\p{L}\p{N}_-]+)?)/gu), (match) => match[1]);
   const allow = deviceScope === null ? null : new Set(deviceScope);
   const visible = peers.filter((peer) => allow === null || allow.has(peer.serverId));
   const selected = new Set<string>();
   let cloud = text.includes("@云端");
   let blocked = false;
   for (const mention of mentions) {
-    if (mention.toLowerCase() === "cloud") {
+    const lower = mention.toLowerCase();
+    if (mention === "云端" || lower === "cloud") {
       cloud = true;
-    } else if (mention === "all" || mention.startsWith("group:")) {
+    } else if (lower === "all" || lower.startsWith("group:")) {
+      const group = mention.slice(6);
+      const groupLower = group.toLowerCase();
       for (const peer of visible) {
-        if (mention === "all" || peer.groups?.includes(mention.slice(6))) selected.add(peer.serverId);
+        if (lower === "all" || peer.groups?.some((entry) => entry === group || entry.toLowerCase() === groupLower)) {
+          selected.add(peer.serverId);
+        }
       }
     } else {
-      const name = mention.toLowerCase();
-      const peer = allow === null ? peers.find((item) => item.atName === mention || item.name === mention)
-        : peers.find((item) => item.serverId === mention) ?? peers.find((item) => item.atName === mention)
-          ?? peers.find((item) => item.atName.toLowerCase() === name) ?? peers.find((item) => item.name.toLowerCase() === name);
+      const peer = peers.find((item) => item.serverId === mention)
+        ?? peers.find((item) => item.atName === mention)
+        ?? peers.find((item) => item.name === mention)
+        ?? peers.find((item) => item.serverId.toLowerCase() === lower)
+        ?? peers.find((item) => item.atName.toLowerCase() === lower)
+        ?? peers.find((item) => item.name.toLowerCase() === lower);
       if (peer && allow !== null && !allow.has(peer.serverId)) blocked = true;
       else if (peer) selected.add(peer.serverId);
     }
@@ -134,14 +141,17 @@ export function mentionScope(text: string, peers: Peer[], deviceScope: string[] 
 }
 
 export async function slashCompletions() {
+  const lang = i18n.language;
   const [skills, servers, snippets] = await Promise.all([
     api<{ skills: { name: string; description: string; builtin: boolean; enabled: number }[] }>("/api/cloud-skills").catch(() => null),
     api<{ servers: { name: string; enabled: number; tools?: string[] }[] }>("/api/mcp-servers").catch(() => null),
     api<{ snippets: { id: string; title: string; lang: string }[] }>("/api/snippets").catch(() => null),
   ]);
+  const complete = skills !== null && servers !== null && snippets !== null;
+  const anyOk = skills !== null || servers !== null || snippets !== null;
   const tools = new Set((servers?.servers ?? []).filter((server) => server.enabled === 1).flatMap((server) =>
     (server.tools ?? []).filter(Boolean).map((tool) => `/mcp__${server.name}__${tool.replace(/[^A-Za-z0-9_-]/g, "_")}`)));
-  return [
+  const items: Completion[] = [
     ...(skills?.skills ?? []).filter((skill) => skill.builtin || skill.enabled === 1).map((skill) => ({
       value: `/${skill.name}`, category: i18n.t("技能"), description: skill.builtin ? i18n.t("内置技能 · 只读") : skill.description,
     })),
@@ -150,6 +160,7 @@ export async function slashCompletions() {
       value: `/${snippet.title}`, category: i18n.t("片段"), description: snippet.lang ? `${i18n.t("插入片段内容")} · ${snippet.lang}` : i18n.t("插入片段内容"), snippetId: snippet.id,
     })),
   ];
+  return { items, complete, anyOk, lang };
 }
 
 export function messagePayload<Data>(text: string, key: string): { payload: Data; prose: string } | null {
@@ -176,6 +187,35 @@ export function messagePayload<Data>(text: string, key: string): { payload: Data
   return null;
 }
 
+export function lastMessagePayload<Data>(text: string, key: string): { payload: Data; prose: string } | null {
+  const trimmed = text.trimEnd();
+  const pattern = new RegExp(`\\{\\s*"${key}"\\s*:`, "g");
+  let match: RegExpExecArray | null;
+  let start = -1;
+  while ((match = pattern.exec(trimmed)) !== null) start = match.index;
+  if (start === -1) return null;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = start; index < trimmed.length; index += 1) {
+    const character = trimmed[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') quoted = true;
+    else if (character === "{") depth += 1;
+    else if (character === "}" && --depth === 0) {
+      if (trimmed.slice(index + 1).trim()) return null;
+      try {
+        const payload = JSON.parse(trimmed.slice(start, index + 1))[key] as Data;
+        return { payload, prose: trimmed.slice(0, start).trim() };
+      } catch { return null; }
+    }
+  }
+  return null;
+}
+
 export function trailingMessagePayload<Data>(text: string, ...prefixes: string[]): { payload: Data; prose: string } | null {
   const trimmed = text.trimEnd();
   const start = trimmed.lastIndexOf("\n") + 1;
@@ -183,6 +223,21 @@ export function trailingMessagePayload<Data>(text: string, ...prefixes: string[]
   try {
     return { payload: JSON.parse(trimmed.slice(start)) as Data, prose: trimmed.slice(0, start).trim() };
   } catch { return null; }
+}
+
+export function stripMessagePayloads(text: string): string {
+  let current = text;
+  while (true) {
+    const trimmed = current.trimEnd();
+    const stripped =
+      trailingMessagePayload(trimmed, '{"mesh_attach":{"v":2,"files":', '{"mesh_attach":', '{"mesh_files":', '{"mesh_options":', '{"mesh_approval":')
+      ?? lastMessagePayload(trimmed, "mesh_approval")
+      ?? lastMessagePayload(trimmed, "mesh_attach")
+      ?? messagePayload(trimmed, "mesh_attach");
+    if (!stripped || stripped.prose === current) break;
+    current = stripped.prose;
+  }
+  return current.trim();
 }
 
 export function platformBackup(message: Message) {

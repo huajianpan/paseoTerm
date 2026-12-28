@@ -5,9 +5,10 @@ import i18n from "@/lib/i18n";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowDownToLine, Bot, FolderOpen, FolderTree, Globe, History, Maximize, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, RotateCw, SquareTerminal, Upload, X } from "lucide-react";
 import { ActionIcon, Block, Button, DropdownMenu, Flexbox, Text } from "@lobehub/ui";
+import { HelpTip } from "@/components/form-tools";
 import { Feedback, PageHeading, Pager } from "@/components/page-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
-import { TerminalPane } from "@/components/terminal-pane";
+import { pruneSessionHistory, TerminalPane } from "@/components/terminal-pane";
 import { PeerLabel } from "@/components/device-picker";
 import type { Mesh } from "@/hooks/use-mesh";
 import type { Peer } from "@/hooks/use-peers";
@@ -16,13 +17,12 @@ import { useTerminals } from "@/hooks/use-terminals";
 import type { TermSession } from "@/hooks/use-terminals";
 import { errorMessage } from "@/lib/api";
 import { uploadFile } from "@/lib/file-transfer";
+import { joinPath, separator } from "@/lib/files";
 import { uiMessage, type UiMessage } from "@/lib/message";
 import { TerminalBotDrawer, TerminalFileDrawer } from "@/components/terminal-drawers";
 import { TermBotHistoryDialog } from "@/components/termbot-history";
 import { Modal } from "@/components/page-dialogs";
 import { DeviceServices } from "@/pages/services-page";
-
-type TerminalDrawer = { kind: "files" | "termbot"; session: TermSession };
 
 function available(peer: Peer) {
   return peer.online || !peer.lastSeen || Date.now() - peer.lastSeen <= (peer.onlineWindowMs || 90000);
@@ -50,7 +50,6 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   const [query, setQuery] = useSearchParams();
   const terminals = useTerminals(mesh, peers);
   const termBox = useRef<HTMLDivElement>(null);
-  const [peerId, setPeerId] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState<UiMessage>("");
   const uploadPicker = useRef<HTMLInputElement>(null);
@@ -61,6 +60,7 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   const [botMounted, setBotMounted] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [servicesPeerId, setServicesPeerId] = useState("");
+  const [initialSyncDone, setInitialSyncDone] = useState(false);
   const openedQuery = useRef<URLSearchParams | undefined>(undefined);
   const [appliedQuery, setAppliedQuery] = useState<URLSearchParams>();
   const requested = query.get("peer") || "";
@@ -77,14 +77,20 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   /* 标签口径（用户 2026-12-23）：服务端会话为准，进终端页拉全部未结束
      会话补齐标签（含已停放），与聊天「添加已连接终端」同一数据源。 */
   const syncFromServer = terminals.syncFromServer;
-  useEffect(() => { if (visible) void syncFromServer(); }, [syncFromServer, visible]);
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    void syncFromServer().finally(() => {
+      if (!cancelled) setInitialSyncDone(true);
+    });
+    return () => { cancelled = true; };
+  }, [syncFromServer, visible]);
 
   /* 路由状态（用户 2026-12-06）：当前会话同步进 URL，刷新后回到同一页签。 */
   useEffect(() => {
     if (!visible || appliedQuery === query) return;
     const peer = peers.find((item) => item.serverId === requested);
     if (requested && !peer && !peers.length) return;
-    if (peer) setPeerId(requested);
     if (peer && openedQuery.current !== query && (cwd || query.has("peer"))) {
       // 设备列表终端图标可能只带 peer（设备未报告 fsHome 时无 cwd）：
       // 同样要打开该设备终端，不能停留在上一台设备的页签（用户 2026-12-25）。
@@ -95,19 +101,69 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
       return;
     }
     const wanted = query.get("session");
-    if (wanted && !terminals.sessions.length) return;
+    if (wanted && !terminals.sessions.some((session) => session.sid === wanted) && !initialSyncDone) return;
     if (wanted && terminals.active !== wanted && terminals.sessions.some((session) => session.sid === wanted)) terminals.setActive(wanted);
     setAppliedQuery(query);
-  }, [appliedQuery, cwd, peers, query, requested, terminals, visible]);
+  }, [appliedQuery, cwd, initialSyncDone, peers, query, requested, terminals, visible]);
   useEffect(() => {
-    if (!visible || appliedQuery !== query || !terminals.active) return;
+    if (!visible || appliedQuery !== query) return;
+    if (!terminals.active) {
+      if (initialSyncDone && query.has("session") && !query.get("peer") && !query.get("cwd")) {
+        setQuery({}, { replace: true });
+      }
+      return;
+    }
     if (query.get("session") === terminals.active && !query.get("peer") && !query.get("cwd")) return;
     setQuery({ session: terminals.active }, { replace: true });
-  }, [appliedQuery, query, setQuery, terminals.active, visible]);
+  }, [appliedQuery, initialSyncDone, query, setQuery, terminals.active, visible]);
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void termBox.current?.requestFullscreen?.().catch(() => {});
+  function openBot() {
+    setBotMounted(true);
+    setBotOpen(true);
+  }
+
+  function closeSession(session: TermSession) {
+    pruneSessionHistory(session.peerId, session.sid);
+    terminals.close(session.sid);
+  }
+
+  function requestSessionFullscreen(sid: string) {
+    terminals.setActive(sid);
+    setTimeout(() => window.dispatchEvent(new CustomEvent("mesh-term-toggle-fullscreen", { detail: sid })), 60);
+  }
+
+  async function pasteFilesToTerminal(session: TermSession, files: File[], currentCwd: string): Promise<string[]> {
+    const peer = peers.find((item) => item.serverId === session.peerId);
+    const isWin = peerPlatform(peer) === "windows";
+    const targetDir = currentCwd || session.cwd || peer?.fsHome || (isWin ? "" : "/tmp");
+    if (!targetDir) {
+      setError(t("无法确定目标上传目录"));
+      return [];
+    }
+    const sep = separator(peer, targetDir);
+    const uploadedPaths: string[] = [];
+    setError("");
+    for (const file of files) {
+      setMessage(uiMessage("正在上传 {{name}} 到 {{dir}}…", { name: file.name, dir: targetDir }));
+      try {
+        const answer = await uploadFile(mesh, file, [session.peerId], {
+          destination: { destDirs: { [session.peerId]: targetDir } },
+          progress: (sent) => setMessage(uiMessage("正在上传 {{name}}（{{percent}}%）…", { name: file.name, percent: file.size ? Math.floor((sent / file.size) * 100) : 100 })),
+        });
+        const result = answer[session.peerId];
+        if (result?.status !== "done") throw new Error(result?.error || t("上传未完成"));
+        const remotePath = result.path || joinPath(targetDir, file.name, sep);
+        uploadedPaths.push(remotePath);
+      } catch (failure) {
+        setError(errorMessage(failure));
+        setMessage("");
+        break;
+      }
+    }
+    if (uploadedPaths.length) {
+      setMessage(uiMessage("已上传并插入路径：{{path}}", { path: uploadedPaths.join(", ") }));
+    }
+    return uploadedPaths;
   }
 
   async function uploadToDir(files: FileList) {
@@ -142,13 +198,12 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   function openTermBotSession(sessionId: string, targetPeerId: string, targetCwd: string) {
     setFilesOpen(false);
     terminals.restore(sessionId, targetPeerId, targetCwd);
-    setBotOpen(true);
+    openBot();
   }
 
   function startTermBotTerminal(targetPeerId: string, targetCwd: string) {
     const peer = peers.find((item) => item.serverId === targetPeerId);
     if (!peer?.online) throw new Error(t("所选设备当前离线"));
-    setPeerId(targetPeerId);
     return terminals.open(targetPeerId, targetCwd);
   }
 
@@ -162,7 +217,7 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
             items={peers.map((peer) => ({
               key: peer.serverId,
               label: <PeerLabel peer={peer} />,
-              onClick: () => { setPeerId(peer.serverId); openTerminal(peer.serverId); },
+              onClick: () => openTerminal(peer.serverId),
             }))}
           >
             <Button variant="primary" size="middle" icon={<Plus size={17} />} disabled={!peers.length}>{t("打开终端")}</Button>
@@ -176,16 +231,20 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
           <div style={{ maxHeight: "72vh", overflowY: "auto" }}><DeviceServices key={servicesPeer.serverId} peer={servicesPeer} /></div>
         </Modal>
       )}
-      <TermBotHistoryDialog open={historyOpen} peers={peers} sessions={terminals.sessions} onClose={() => setHistoryOpen(false)} onOpenSession={openTermBotSession} onStartTerminal={startTermBotTerminal} onStopTerminal={terminals.close} />
+      <TermBotHistoryDialog open={historyOpen} peers={peers} sessions={terminals.sessions} onClose={() => setHistoryOpen(false)} onOpenSession={openTermBotSession} onStartTerminal={startTermBotTerminal} onStopTerminal={(sid) => {
+        const target = terminals.sessions.find((item) => item.sid === sid);
+        if (target) closeSession(target);
+        else terminals.close(sid);
+      }} />
       <input ref={uploadPicker} hidden type="file" multiple onChange={(event) => { if (event.target.files?.length) void uploadToDir(event.target.files); event.target.value = ""; }} />
-      <Flexbox horizontal gap={4} style={{ flexWrap: "wrap" }} role="tablist" aria-label={t("终端会话")}>
+      <Flexbox horizontal gap={4} className="no-scrollbar" style={{ flexWrap: "nowrap", overflowX: "auto", scrollbarWidth: "none", flexShrink: 0 }} role="tablist" aria-label={t("终端会话")}>
         {terminals.sessions.slice(displayed * pageSize, (displayed + 1) * pageSize).map((session) => {
           const peer = peers.find((item) => item.serverId === session.peerId);
           const index = terminals.sessions.findIndex((item) => item.sid === session.sid);
           const state = sessionState(session, mesh.status);
           const name = `@${peer?.atName || session.peerId}`;
           return (
-            <Block key={session.sid} variant={session.sid === terminals.active ? "filled" : "outlined"} horizontal align="center" gap={2} padding={2} style={{ borderRadius: 8 }}>
+            <Block key={session.sid} variant={session.sid === terminals.active ? "filled" : "outlined"} horizontal align="center" gap={2} padding={2} style={{ borderRadius: 8, flexShrink: 0 }}>
               <Button
                 htmlType="button"
                 variant="ghost"
@@ -222,17 +281,17 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
                   } },
                   { key: "terminal-files", label: t("目录文件"), icon: <FolderTree size={14} />, onClick: () => {
                     terminals.setActive(session.sid);
-                    terminals.setActive(session.sid); setFilesOpen(true);
+                    setFilesOpen(true);
                   } },
                   { key: "termbot", label: t("AI（termBot）"), icon: <Bot size={14} />, onClick: () => {
                     terminals.setActive(session.sid);
-                    terminals.setActive(session.sid); setBotOpen(true);
+                    openBot();
                   } },
                   { key: "refresh", label: session.ended ? t("重新打开") : t("刷新"), icon: <RotateCw size={14} />, onClick: () => terminals.refresh(session.sid) },
-                  { key: "fullscreen", label: t("全屏"), icon: <Maximize size={14} />, onClick: () => { terminals.setActive(session.sid); toggleFullscreen(); } },
-                  { key: "close-left", label: t("关闭左侧页签"), icon: <PanelLeftClose size={14} />, disabled: index <= 0, onClick: () => terminals.sessions.slice(0, index).forEach((item) => terminals.close(item.sid)) },
-                  { key: "close-right", label: t("关闭右侧页签"), icon: <PanelRightClose size={14} />, disabled: index < 0 || index >= terminals.sessions.length - 1, onClick: () => terminals.sessions.slice(index + 1).forEach((item) => terminals.close(item.sid)) },
-                  { key: "close", label: t("关闭"), icon: <X size={14} />, danger: true, onClick: () => terminals.close(session.sid) },
+                  { key: "fullscreen", label: t("全屏"), icon: <Maximize size={14} />, onClick: () => requestSessionFullscreen(session.sid) },
+                  { key: "close-left", label: t("关闭左侧页签"), icon: <PanelLeftClose size={14} />, disabled: index <= 0, onClick: () => terminals.sessions.slice(0, index).forEach(closeSession) },
+                  { key: "close-right", label: t("关闭右侧页签"), icon: <PanelRightClose size={14} />, disabled: index < 0 || index >= terminals.sessions.length - 1, onClick: () => terminals.sessions.slice(index + 1).forEach(closeSession) },
+                  { key: "close", label: t("关闭"), icon: <X size={14} />, danger: true, onClick: () => closeSession(session) },
                 ]}
               >
                 <ActionIcon icon={MoreHorizontal} size="small" title={t("{{name}} 页签操作", { name })} aria-label={t("{{name}} 页签操作", { name })} />
@@ -245,19 +304,24 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
       {!terminals.sessions.length ? (
         <Block variant="outlined" align="center" justify="center" gap={8} padding={32} style={{ flex: 1, textAlign: "center" }}>
           <SquareTerminal size={32} aria-hidden="true" style={{ color: "var(--lobe-color-text-secondary)" }} />
-          <Text type="secondary" fontSize={14}>{t("还没有终端会话。选择设备后点「打开终端」；已有会话会在这里恢复并继续输出。")}</Text>
+          <Flexbox horizontal align="center" gap={6}>
+            <Text type="secondary" fontSize={14}>{t("暂无终端会话")}</Text>
+            <HelpTip label={t("终端")} help={t("还没有终端会话。选择设备后点「打开终端」；已有会话会在这里恢复并继续输出。")} />
+          </Flexbox>
         </Block>
       ) : (
         <div ref={termBox} className="mesh-terminal-screen" style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: "12rem", width: "100%", minWidth: 0, position: "relative", background: "var(--lobe-color-bg-container)" }}>
           <Block variant="outlined" padding={0} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden", width: "100%", minWidth: 0 }}>
             {active?.error && <Feedback key={active.sid} placement="top" error={active.error} />}
-            {active && <TerminalPane key={active.sid} session={active} peer={activePeer} peerAt={activePeer?.atName} platform={peerPlatform(activePeer)} mesh={mesh} onInput={terminals.input} onResize={terminals.resize} subscribeOutput={terminals.subscribeOutput}
+            {active && <TerminalPane key={active.sid} session={active} peer={activePeer} peerAt={activePeer?.atName} platform={peerPlatform(activePeer)} mesh={mesh} meshStatus={mesh.status} onInput={terminals.input} onResize={terminals.resize} onReconnect={() => terminals.refresh(active.sid)} onPasteFiles={(files, currentCwd) => pasteFilesToTerminal(active, files, currentCwd)} subscribeOutput={terminals.subscribeOutput}
+              filesOpen={filesOpen}
+              botOpen={botOpen}
               onOpenFiles={() => setFilesOpen((v) => !v)}
-              onOpenTermBot={() => { setBotMounted(true); setBotOpen((v) => !v); }}
-              leftPanel={filesOpen ? <TerminalFileDrawer key={`files-${active.peerId}:${active.sid}`} mesh={mesh} peer={activePeer} session={active} inline onClose={() => setFilesOpen(false)}
+              onOpenTermBot={() => { if (botOpen) setBotOpen(false); else openBot(); }}
+              leftPanel={filesOpen ? <TerminalFileDrawer key={`files-${active.peerId}:${active.sid}`} mesh={mesh} peer={activePeer} session={active} inline open={filesOpen} otherDrawerOpen={botOpen} onClose={() => setFilesOpen(false)}
                 onInput={terminals.input} onOpenTerminalHere={(peerId, cwd) => terminals.open(peerId, cwd)}
-                onAskBot={(path, kind) => { setBotMounted(true); setBotOpen(true); setTimeout(() => window.dispatchEvent(new CustomEvent("mesh-termbot-ask", { detail: { path, kind } })), 50); }} /> : undefined}
-              rightPanel={botMounted ? <div style={{ display: botOpen ? "flex" : "none", minWidth: 0 }}><TerminalBotDrawer key={`bot-${active.peerId}:${active.sid}`} mesh={mesh} peer={activePeer} session={active} onInput={terminals.input} inline onClose={() => setBotOpen(false)} /></div> : undefined} />}
+                onAskBot={(path, kind) => { openBot(); setTimeout(() => window.dispatchEvent(new CustomEvent("mesh-termbot-ask", { detail: { path, kind } })), 50); }} /> : undefined}
+              rightPanel={botMounted ? <div style={{ display: botOpen ? "flex" : "none", minWidth: 0 }}><TerminalBotDrawer key={`bot-${active.peerId}:${active.sid}`} mesh={mesh} peer={activePeer} session={active} onInput={terminals.input} inline open={botOpen} otherDrawerOpen={filesOpen} onClose={() => setBotOpen(false)} /></div> : undefined} />}
           </Block>
         </div>
       )}

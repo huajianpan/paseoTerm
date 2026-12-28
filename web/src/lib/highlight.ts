@@ -21,8 +21,9 @@ function fmHighlightLines(text: any, name: any) {
   else if (ext === "sh" || ext === "bash" || ext === "zsh") lang = "sh";
   else if (ext === "md" || ext === "markdown") lang = "md";
   var state = { block: false, tpl: false, triple: null };
+  var isRust = ext === "rs";
   return lines.map(function (line) {
-    if (lang === "js") return fmHlJs(line, state);
+    if (lang === "js") return fmHlJs(line, state, isRust);
     if (lang === "json") return fmHlJson(line);
     if (lang === "py") return fmHlPy(line, state);
     if (lang === "sh") return fmHlSh(line);
@@ -30,7 +31,7 @@ function fmHighlightLines(text: any, name: any) {
     return esc(line);
   });
 }
-function fmHlJs(line: any, state: any) {
+function fmHlJs(line: any, state: any, isRust = false) {
   var out = "", i = 0, n = line.length;
   while (i < n) {
     if (state.block) {
@@ -54,6 +55,20 @@ function fmHlJs(line: any, state: any) {
       out += fmTok("tk-com", line.slice(i, e2 + 2)); i = e2 + 2; continue;
     }
     if (c === FM_BT) { state.tpl = true; out += fmTok("tk-str", c); i++; continue; }
+    if (isRust && c === "'") {
+      if (c2 === "\\") {
+        var je = i + 2;
+        while (je < n && line[je] !== "'") { if (line[je] === "\\") je += 2; else je++; }
+        if (je < n) { out += fmTok("tk-str", line.slice(i, je + 1)); i = je + 1; continue; }
+      } else if (i + 2 < n && line[i + 2] === "'") {
+        out += fmTok("tk-str", line.slice(i, i + 3)); i += 3; continue;
+      } else if (c2 && fmIsWordCh(c2) && !(c2 >= "0" && c2 <= "9")) {
+        var jl = i + 1;
+        while (jl < n && fmIsWordCh(line[jl])) jl++;
+        out += fmTok("tk-meta", line.slice(i, jl)); i = jl; continue;
+      }
+      out += esc(c); i++; continue;
+    }
     if (c === '"' || c === "'") {
       var j = i + 1;
       while (j < n) { if (line[j] === "\\") { j += 2; continue; } if (line[j] === c) break; j++; }

@@ -145,10 +145,11 @@ export function useChatOutbox({ generation, subscribe }: Mesh, onDelivered: (mes
   useEffect(() => { wake(); }, [generation, wake]);
 
   const enqueue: QueueChat = useCallback((body, quote) => {
+    if (body.text.length > 4000) throw new Error(i18n.t("消息内容最多 4000 字符，请缩短后再发送"));
     if (current.current.length >= OUTBOX_LIMIT) throw new Error(i18n.t("发送队列已满，请重发或移除失败的消息"));
     const online = navigator.onLine;
     const entry: QueuedMessage = {
-      body: { ...body, text: body.text.slice(0, 4000) }, quote, ts: Date.now(), state: online ? "sending" : "failed",
+      body: { ...body }, quote, ts: Date.now(), state: online ? "sending" : "failed",
       retryOnReconnect: true, detail: online ? undefined : i18n.t("网络离线"),
     };
     saveEntry(entry);
@@ -156,23 +157,30 @@ export function useChatOutbox({ generation, subscribe }: Mesh, onDelivered: (mes
     void drain();
   }, [commit, drain]);
 
-  function retry(clientId: string) {
-    if (!navigator.onLine) return;
+  const retry = useCallback((clientId: string) => {
     const entry = current.current.find((item) => item.body.clientId === clientId && item.state === "failed");
-    if (!entry) return;
+    if (!entry) return "";
+    if (!navigator.onLine) {
+      const detail = i18n.t("网络离线");
+      const offlineEntry: QueuedMessage = { ...entry, retryOnReconnect: true, detail };
+      saveEntry(offlineEntry);
+      commit(current.current.map((item) => item === entry ? offlineEntry : item));
+      return detail;
+    }
     const ready: QueuedMessage = { ...entry, state: "sending", retryOnReconnect: true, detail: undefined };
     saveEntry(ready);
     commit(current.current.map((item) => item === entry ? ready : item));
     void drain();
-  }
+    return "";
+  }, [commit, drain]);
 
-  function discard(clientId: string) {
+  const discard = useCallback((clientId: string) => {
     const entry = current.current.find((item) => item.body.clientId === clientId && item.state === "failed");
     if (!entry) return;
     clearSentChatDraft(entry.body.conversationId, clientId);
     removeEntry(clientId);
     commit(current.current.filter((item) => item !== entry));
-  }
+  }, [commit]);
 
   const isQueued = useCallback((clientId: string) => current.current.some((entry) => entry.body.clientId === clientId), []);
   return { entries, enqueue, isQueued, settle, retry, discard };

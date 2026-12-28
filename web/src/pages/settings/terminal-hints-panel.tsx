@@ -2,17 +2,16 @@ import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, ty
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, ListPlus, Pencil, Plus, Search, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { ActionIcon, Block, Button, Flexbox, Input, Popover, Switch, Tabs, Tag, Text, TextArea } from "@lobehub/ui";
-import { ConfirmAction, Field } from "@/components/form-tools";
+import { ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { Modal } from "@/components/page-dialogs";
 import { Feedback } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, request } from "@/lib/api";
 import { loadHintCatalog } from "@/lib/hint-catalog";
 import type { HintCatalog, HintSlimFlag, HintSlimNode } from "@/lib/hint-engine";
 import { termCandidateDesc } from "@/lib/term-desc";
-import { BUILTIN_HINT_SETS } from "@/lib/term-dict";
 import {
-  builtinPlatformLabel, defaultTerminalHintSets, formatHintCatalogJSON, hintCatalogForSet, hintCatalogFromCommandLines,
+  defaultTerminalHintSets, formatHintCatalogJSON, hintCatalogForSet,
   hintCommandsFromCatalog, MAX_HINT_COMMAND_LENGTH, MAX_HINT_SET_COMMANDS, MAX_HINT_SET_NAME, MAX_HINT_SET_SOURCE,
   normalizeHintCatalog, parseHintCatalogJSON, rememberTerminalHintSets, type TerminalHintCustomSet, type TerminalHintSetsStore,
 } from "@/lib/terminal-hint-sets";
@@ -256,7 +255,7 @@ function CatalogNodeView({ node, readOnly, onChange, onDelete, path = "", depth 
     const list = node[persistent ? "p" : "f"] || [];
     return list.map((flag) => (
       <Flexbox key={`${persistent ? "p" : "f"}-${flagLabel(flag)}`} horizontal align="center" gap={6}
-        style={{ minWidth: 0, paddingInlineStart: 10 }}>
+        style={{ minWidth: 0, paddingInlineStart: 10, flexWrap: "wrap" }}>
         <Text fontSize={12} style={{ fontFamily: "Menlo, Consolas, monospace", flexShrink: 0 }}>{flagLabel(flag)}</Text>
         {flag.v ? <Tag>{t("需要值")}</Tag> : null}
         {flag.r ? <Tag>{t("可重复")}</Tag> : null}
@@ -295,7 +294,7 @@ function CatalogNodeView({ node, readOnly, onChange, onDelete, path = "", depth 
     <div style={depth === 0
       ? { display: "flex", flexDirection: "column", gap: 2, border: "1px solid var(--lobe-color-border)", borderRadius: 10, padding: "5px 10px", lineHeight: "20px", background: "var(--lobe-color-bg-container)" }
       : { display: "flex", flexDirection: "column", gap: 2, padding: "2px 6px", lineHeight: "20px", borderRadius: 6 }}>
-      <Flexbox horizontal align="center" gap={6} style={{ minWidth: 0, cursor: expandable ? "pointer" : undefined }}
+      <Flexbox horizontal align="center" gap={6} style={{ minWidth: 0, flexWrap: "wrap", cursor: expandable ? "pointer" : undefined }}
         onClick={() => expandable && setOpen((v) => !v)}>
         {expandable
           ? (open ? <ChevronDown size={15} /> : <ChevronRight size={15} />)
@@ -374,11 +373,22 @@ function CatalogTree({ catalog, readOnly, onChange }: {
   const visible = visibleAll.slice(safePage * PAGE, safePage * PAGE + PAGE);
   return (
     <Flexbox gap={6}>
-      <Text type="secondary" fontSize={12}>{t("点命令展开它的子命令和参数；终端里输入时按这份规格提示下一步。")}</Text>
-      {catalog.commands.length > 6 && (
-        <Input prefix={<Search size={14} />} placeholder={t("搜索命令")} value={query} allowClear
-          onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+      {(catalog.commands.length > 6 || !readOnly) && (
+        <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
+          {catalog.commands.length > 6 && (
+            <div style={{ flex: 1, minWidth: 160 }}>
+              <Input prefix={<Search size={14} />} placeholder={t("搜索命令")} value={query} allowClear
+                onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+            </div>
+          )}
+          <HelpTip label={t("命令列表")} help={t("点命令展开它的子命令和参数；终端里输入时按这份规格提示下一步。")} />
+          {!readOnly && (
+            <Button htmlType="button" size="small" variant="outline" icon={Plus} onClick={() => setAdding(true)}>{t("添加命令")}</Button>
+          )}
+        </Flexbox>
       )}
+      {!catalog.commands.length && <Text type="secondary" fontSize={13}>{t("至少添加一个命令")}</Text>}
+      {!!catalog.commands.length && !visibleAll.length && <Text type="secondary" fontSize={13}>{t("没有匹配的命令")}</Text>}
       <Flexbox gap={5}>
         {visible.map(({ node, index }) => (
           <CatalogNodeView key={`${node.t}-${index}`} node={node} readOnly={readOnly}
@@ -393,20 +403,6 @@ function CatalogTree({ catalog, readOnly, onChange }: {
           <Button htmlType="button" size="small" variant="outline" disabled={safePage >= pageCount - 1} onClick={() => setPage(safePage + 1)}>{t("下一页")}</Button>
         </Flexbox>
       )}
-      <Flexbox gap={5} style={{ display: "none" }}>
-      {!catalog.commands.length && <Text type="secondary" fontSize={13}>{t("至少添加一个命令")}</Text>}
-      {!!catalog.commands.length && !visibleAll.length && <Text type="secondary" fontSize={13}>{t("没有匹配的命令")}</Text>}
-      {visible.map(({ node, index }) => (
-        <CatalogNodeView key={`${node.t}-${index}`} node={node} readOnly={readOnly}
-          onChange={(next) => onChange({ ...catalog, commands: catalog.commands.map((item, itemIndex) => itemIndex === index ? next : item) })}
-          onDelete={() => onChange({ ...catalog, commands: catalog.commands.filter((_, itemIndex) => itemIndex !== index) })} />
-      ))}
-      {!readOnly && (
-        <div>
-          <Button htmlType="button" size="small" variant="outline" icon={Plus} onClick={() => setAdding(true)}>{t("添加命令")}</Button>
-        </div>
-      )}
-      </Flexbox>
       {adding && (
         <NodeDialog onClose={() => setAdding(false)}
           onSave={(node) => { onChange({ ...catalog, commands: [...catalog.commands, node] }); setAdding(false); }} />
@@ -426,7 +422,8 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
   onCatalogChange: (catalog: HintCatalog) => void;
   readOnly?: boolean;
   error?: string;
-}>(function CatalogEditor({ name, onNameChange, catalog, onCatalogChange, readOnly, error }, ref) {
+  onAiBusyChange?: (busy: boolean) => void;
+}>(function CatalogEditor({ name, onNameChange, catalog, onCatalogChange, readOnly, error, onAiBusyChange }, ref) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<"tree" | "source" | "ai">("tree");
   const [source, setSource] = useState(() => formatHintCatalogJSON(name, catalog));
@@ -435,26 +432,41 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
   const [guideOpen, setGuideOpen] = useState(false);
   const [aiText, setAiText] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
+  const aiAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => { aiAbort.current?.abort(); }, []);
+
+  function setAiBusyState(next: boolean) {
+    setAiBusy(next);
+    onAiBusyChange?.(next);
+  }
+
   async function aiEdit() {
     if (!aiText.trim() || aiBusy) return;
-    setAiBusy(true); setSourceError(""); setNotice("");
+    aiAbort.current?.abort();
+    const controller = new AbortController();
+    aiAbort.current = controller;
+    setAiBusyState(true); setSourceError(""); setNotice("");
     try {
       const input = `要求：${aiText.trim()}\n当前集合：\n${formatHintCatalogJSON(name, catalog)}`;
-      const resp = await fetch("/api/terminal-hint-sets/ai", {
-        method: "POST", credentials: "same-origin",
+      const resp = await request("/api/terminal-hint-sets/ai", {
+        method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, input, mode: "patch", stream: true }),
+        signal: controller.signal,
       });
-      if (!resp.ok || !resp.body) throw new Error((await resp.text().catch(() => "")).slice(0, 300) || `HTTP ${resp.status}`);
+      if (!resp.body) throw new Error(t("AI 编辑失败"));
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let text = "";
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (controller.signal.aborted) return;
         text += decoder.decode(value, { stream: true });
         setNotice(`${t("AI 正在生成…")} ${text.length}`);
       }
+      if (controller.signal.aborted) return;
       const match = text.match(/\{[\s\S]*\}/);
       const parsed = match ? JSON.parse(match[0]) : null;
       if (!parsed || (!Array.isArray(parsed.upserts) && !Array.isArray(parsed.deletes))) throw new Error(t("AI 未返回有效的增量修改"));
@@ -494,8 +506,26 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
       setNotice(t("AI 已修改，确认无误后点保存"));
       setTab("tree");
     } catch (failure) {
-      setSourceError(failure instanceof Error ? failure.message : t("AI 编辑失败"));
-    } finally { setAiBusy(false); }
+      if (!controller.signal.aborted) {
+        setSourceError(errorMessage(failure) || t("AI 编辑失败"));
+      }
+    } finally {
+      if (aiAbort.current === controller) aiAbort.current = null;
+      setAiBusyState(false);
+    }
+  }
+
+  function validateSource() {
+    try {
+      parseHintCatalogJSON(source);
+      setSourceError("");
+      setNotice(t("JSON 有效"));
+      return true;
+    } catch (failure) {
+      setNotice("");
+      setSourceError(failure instanceof Error ? failure.message : t("JSON 格式无效"));
+      return false;
+    }
   }
 
   function applySource(showNotice: boolean) {
@@ -506,7 +536,7 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
       onCatalogChange(parsed.catalog);
       setSource(formatHintCatalogJSON(nextName, parsed.catalog));
       setSourceError("");
-      if (showNotice) setNotice(t("JSON 有效"));
+      if (showNotice) setNotice(t("JSON 已格式化"));
       return { name: nextName, catalog: parsed.catalog };
     } catch (failure) {
       setNotice("");
@@ -552,12 +582,16 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
       ]} />
       {tab === "ai" ? (
         <Flexbox gap={8}>
-          <Text type="secondary" fontSize={12.5}>{t("描述要怎么改：增删命令/参数、补全说明、按链接或关键词扩充。AI 修改后先回命令列表确认，再点保存。")}</Text>
-          <TextArea value={aiText} autoSize={{ minRows: 5, maxRows: 12 }} maxLength={20000}
-            placeholder={t("例如：给所有命令补中文简介；再加上 watch 子命令和 --port 参数")}
-            onChange={(event) => setAiText(event.target.value)} />
+          <Field
+            label={t("修改要求")}
+            help={t("描述要怎么改：增删命令/参数、补全说明、按链接或关键词扩充。AI 修改后先回命令列表确认，再点保存。")}
+          >
+            <TextArea value={aiText} autoSize={{ minRows: 5, maxRows: 12 }} maxLength={20000}
+              placeholder={t("例如：给所有命令补中文简介；再加上 watch 子命令和 --port 参数")}
+              onChange={(event) => setAiText(event.target.value)} />
+          </Field>
           <Flexbox horizontal justify="flex-end">
-            <Button htmlType="button" size="small" variant="primary" icon={Sparkles} loading={aiBusy} disabled={!aiText.trim()} onClick={() => void aiEdit()}>{t("AI 编辑")}</Button>
+            <Button htmlType="button" size="small" variant="primary" icon={Sparkles} loading={aiBusy} disabled={!aiText.trim() || aiBusy} onClick={() => void aiEdit()}>{t("AI 编辑")}</Button>
           </Flexbox>
         </Flexbox>
       ) : tab === "tree" ? (
@@ -567,7 +601,7 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
               <Input id="hint-catalog-name" value={name} maxLength={MAX_HINT_SET_NAME} required onChange={(event) => onNameChange(event.target.value)} />
             </Field>
           )}
-          <CatalogTree key={`${name}-${catalog.commands.length}`} catalog={catalog} readOnly={readOnly} onChange={onCatalogChange} />
+          <CatalogTree catalog={catalog} readOnly={readOnly} onChange={onCatalogChange} />
         </Flexbox>
       ) : (
         <Flexbox gap={8}>
@@ -578,16 +612,16 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
                 <Text type="secondary" fontSize={12.5}>{t("集合就是一份命令规格：根命令 → 子命令 → 参数。终端输入时按它提示下一步。")}</Text>
                 <pre style={{ margin: 0, padding: 12, borderRadius: 10, overflowX: "auto", background: "var(--lobe-color-fill-quaternary, rgba(127,127,127,.08))", fontFamily: "Menlo, Consolas, monospace", fontSize: 12, lineHeight: "19px" }}>
                   {JSON.stringify({
-                    name: "集合名称",
+                    name: t("集合名称"),
                     commands: [{
-                      t: "docker", d: "容器管理", a: ["d"],
-                      p: [{ l: "help", s: "h", d: "显示帮助" }],
+                      t: "docker", d: t("容器管理"), a: ["d"],
+                      p: [{ l: "help", s: "h", d: t("显示帮助") }],
                       f: [
-                        { l: "port", v: 1, d: "端口，需要值" },
-                        { l: "env", v: 1, r: 1, d: "可重复" },
-                        { l: "format", v: 1, vs: [{ text: "json", desc: "JSON 输出" }] },
+                        { l: "port", v: 1, d: t("端口，需要值") },
+                        { l: "env", v: 1, r: 1, d: t("可重复") },
+                        { l: "format", v: 1, vs: [{ text: "json", desc: t("JSON 输出") }] },
                       ],
-                      c: [{ t: "ps", d: "列出容器", f: [{ l: "all", s: "a", d: "含已停止" }] }],
+                      c: [{ t: "ps", d: t("列出容器"), f: [{ l: "all", s: "a", d: t("含已停止") }] }],
                     }],
                   }, null, 2)}
                 </pre>
@@ -606,7 +640,7 @@ const CatalogEditor = forwardRef<CatalogEditorHandle, {
           {!readOnly && (
             <Flexbox horizontal gap={6} justify="flex-end">
               <Button htmlType="button" size="small" variant="outline" onClick={() => applySource(true)}>{t("格式化")}</Button>
-              <Button htmlType="button" size="small" variant="outline" onClick={() => applySource(true)}>{t("校验")}</Button>
+              <Button htmlType="button" size="small" variant="outline" onClick={() => validateSource()}>{t("校验")}</Button>
             </Flexbox>
           )}
         </Flexbox>
@@ -630,9 +664,12 @@ function ManualAddDialog({ onClose, onAdd, busy, saveError, initial }: {
   const [catalog, setCatalog] = useState<HintCatalog>(() => initial ? hintCatalogForSet(initial) : { version: 1, commands: [] });
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const locked = busy || submitting || aiBusy;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (aiBusy) return;
     try {
       const resolved = editor.current?.resolve();
       if (!resolved) return;
@@ -652,17 +689,17 @@ function ManualAddDialog({ onClose, onAdd, busy, saveError, initial }: {
   }
 
   return (
-    <Modal open onCancel={() => { if (!busy && !submitting) onClose(); }} title={initial ? t("编辑集合") : t("手动添加")} width={DIALOG_WIDTH}
-      maskClosable={!busy && !submitting}
+    <Modal open onCancel={() => { if (!locked) onClose(); }} title={initial ? t("编辑集合") : t("手动添加")} width={DIALOG_WIDTH}
+      maskClosable={!locked}
       footer={(
         <>
-          <Button htmlType="button" variant="outline" disabled={busy || submitting} onClick={onClose}>{t("取消")}</Button>
-          <Button htmlType="submit" form={formId} variant="primary" loading={submitting || busy} disabled={busy || submitting}>{initial ? t("保存") : t("添加集合")}</Button>
+          <Button htmlType="button" variant="outline" disabled={locked} onClick={onClose}>{t("取消")}</Button>
+          <Button htmlType="submit" form={formId} variant="primary" loading={submitting || busy} disabled={locked}>{initial ? t("保存") : t("添加集合")}</Button>
         </>
       )}>
       <form id={formId} onSubmit={submit}>
         <CatalogEditor ref={editor} name={name} onNameChange={setName} catalog={catalog} onCatalogChange={setCatalog}
-          error={error || saveError} />
+          error={error || saveError} onAiBusyChange={setAiBusy} />
       </form>
     </Modal>
   );
@@ -686,17 +723,24 @@ function AiAddDialog({ onClose, onAdd, busy, saveError }: {
   const [stage, setStage] = useState<"source" | "draft">("source");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [error, setError] = useState("");
+  const extractAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => { extractAbort.current?.abort(); }, []);
 
   async function extract(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!input.trim()) { setError(t("请输入资料链接或文本")); return; }
+    extractAbort.current?.abort();
+    const controller = new AbortController();
+    extractAbort.current = controller;
     setError("");
     setLoading(true);
     try {
       const answer = await api<{ draft: { name: string; commands: HintSlimNode[] } }>("/api/terminal-hint-sets/ai", "POST", {
         name: name.trim(), input: input.trim(),
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setDraftName(answer.draft.name);
       setDraftCatalog(normalizeHintCatalog({ name: answer.draft.name, commands: answer.draft.commands }));
       try {
@@ -704,12 +748,16 @@ function AiAddDialog({ onClose, onAdd, busy, saveError }: {
         setSource((parsed.origin + parsed.pathname).slice(0, MAX_HINT_SET_SOURCE));
       } catch { setSource("ai"); }
       setStage("draft");
-    } catch (failure) { setError(errorMessage(failure)); }
-    finally { setLoading(false); }
+    } catch (failure) { if (!controller.signal.aborted) setError(errorMessage(failure)); }
+    finally {
+      if (extractAbort.current === controller) extractAbort.current = null;
+      setLoading(false);
+    }
   }
 
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (aiBusy) return;
     try {
       const resolved = editor.current?.resolve();
       if (!resolved) return;
@@ -724,9 +772,14 @@ function AiAddDialog({ onClose, onAdd, busy, saveError }: {
     } finally { setSaving(false); }
   }
 
-  const locked = busy || loading || saving;
+  const locked = busy || loading || saving || aiBusy;
   return (
-    <Modal open onCancel={() => { if (!locked) onClose(); }} title={stage === "source" ? t("AI 添加") : t("AI 提炼结果")}
+    <Modal open onCancel={() => { if (!locked) onClose(); }} title={stage === "source" ? t("AI 添加") : (
+      <Flexbox horizontal align="center" gap={6}>
+        <span>{t("AI 提炼结果")}</span>
+        <HelpTip label={t("AI 提炼结果")} help={t("可修改名称、命令树和 JSON，确认后才会保存。")} />
+      </Flexbox>
+    )}
       width={DIALOG_WIDTH} maskClosable={!locked}
       footer={stage === "source" ? (
         <>
@@ -761,9 +814,8 @@ function AiAddDialog({ onClose, onAdd, busy, saveError }: {
       ) : (
         <form id={draftForm} onSubmit={confirm}>
           <Flexbox gap={12}>
-            <Text type="secondary" fontSize={13}>{t("可修改名称、命令树和 JSON，确认后才会保存。")}</Text>
             <CatalogEditor ref={editor} name={draftName} onNameChange={setDraftName} catalog={draftCatalog}
-              onCatalogChange={setDraftCatalog} error={error || saveError} />
+              onCatalogChange={setDraftCatalog} error={error || saveError} onAiBusyChange={setAiBusy} />
           </Flexbox>
         </form>
       )}
@@ -798,7 +850,6 @@ export function TerminalHintSetsPanel() {
   const [motty, setMotty] = useState<HintCatalog | null>(null);
   useEffect(() => { let live = true; void loadHintCatalog().then((value) => { if (live) setMotty(value); }); return () => { live = false; }; }, []);
   const store = resource.data ?? defaultTerminalHintSets();
-  const disabled = new Set(store.disabledBuiltin);
 
   async function persist(next: TerminalHintSetsStore) {
     const saved = await api<TerminalHintSetsStore>("/api/terminal-hint-sets", "PUT", next);
@@ -821,14 +872,6 @@ export function TerminalHintSetsPanel() {
     }, t("已添加自定义集合"));
   }
 
-  function toggleBuiltin(id: string, enabled: boolean) {
-    if (action.busy) return;
-    const next = enabled
-      ? store.disabledBuiltin.filter((item) => item !== id)
-      : [...store.disabledBuiltin.filter((item) => item !== id), id];
-    void save({ ...store, disabledBuiltin: next }, t("终端提示命令集已保存"));
-  }
-
   function toggleCustom(id: string, enabled: boolean) {
     if (action.busy) return;
     void save({
@@ -845,9 +888,9 @@ export function TerminalHintSetsPanel() {
   return (
     <Block variant="outlined" padding={16}>
       <Flexbox gap={12}>
-        <Flexbox gap={4}>
+        <Flexbox horizontal align="center" gap={6}>
           <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("终端提示命令集")}</Text>
-          <Text type="secondary" fontSize={13}>{t("启用集合的整行命令继续和历史记录合并；目录就绪后，子命令与参数提示由内置引擎提供。")}</Text>
+          <HelpTip label={t("终端提示命令集")} help={t("启用集合的整行命令继续和历史记录合并；目录就绪后，子命令与参数提示由内置引擎提供。")} />
         </Flexbox>
         <Feedback inline error={resource.error || undefined} />
         <Feedback error={action.error || undefined} message={action.message} />
@@ -855,19 +898,19 @@ export function TerminalHintSetsPanel() {
           <div><Button htmlType="button" size="small" variant="outline" loading={resource.refreshing} onClick={resource.reload}>{t("重试")}</Button></div>
         )}
 
-        <Flexbox horizontal align="center" gap={8}>
+        <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
           <div style={{ flex: "0 1 auto", minWidth: 0 }}>
             <Tabs activeKey={tab} onChange={setTab} items={[
-                            { key: "motty", label: t("内置集合") },
+              { key: "motty", label: t("内置集合") },
               { key: "custom", label: t("自定义集合") },
             ]} />
           </div>
           {tab === "custom" && (
           <Flexbox horizontal gap={6} style={{ marginLeft: "auto", flexWrap: "wrap" }}>
             <Button htmlType="button" size="small" variant="outline" icon={Plus} disabled={action.busy}
-              onClick={() => setManualOpen(true)}>{t("手动添加")}</Button>
+              onClick={() => { action.setError(""); setManualOpen(true); }}>{t("手动添加")}</Button>
             <Button htmlType="button" size="small" variant="outline" icon={Sparkles} disabled={action.busy}
-              onClick={() => setAiOpen(true)}>{t("AI 添加")}</Button>
+              onClick={() => { action.setError(""); setAiOpen(true); }}>{t("AI 添加")}</Button>
           </Flexbox>
           )}
         </Flexbox>
@@ -877,7 +920,7 @@ export function TerminalHintSetsPanel() {
             : <Text type="secondary" fontSize={13}>{t("目录加载中…")}</Text>
         ) : (
           <Flexbox gap={12}>
-            {!store.custom.length && <Text type="secondary" fontSize={13}>{t("暂无自定义集合")}</Text>}
+            {!store.custom.length && !resource.error && <Text type="secondary" fontSize={13}>{t("暂无自定义集合")}</Text>}
             {store.custom.map((item) => (
               <Flexbox key={item.id} gap={8}
                 style={{ borderTop: "1px solid var(--lobe-color-border)", paddingTop: 8 }}>
@@ -892,7 +935,7 @@ export function TerminalHintSetsPanel() {
                   <Switch checked={item.enabled} disabled={action.busy} aria-label={t("启用 {{name}}", { name: item.name })}
                     onChange={(enabled) => toggleCustom(item.id, enabled)} />
                   <Button htmlType="button" size="small" variant="outline" onClick={() => setViewing(item)}>{t("查看命令")}</Button>
-                  <Button htmlType="button" size="small" variant="outline" disabled={action.busy} onClick={() => setEditing(item)}>{t("编辑")}</Button>
+                  <Button htmlType="button" size="small" variant="outline" disabled={action.busy} onClick={() => { action.setError(""); setEditing(item); }}>{t("编辑")}</Button>
                   <Button htmlType="button" size="small" variant="ghost" danger disabled={action.busy}
                     onClick={() => setDeleting(item)}>{t("删除")}</Button>
                 </Flexbox>

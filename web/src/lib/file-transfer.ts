@@ -6,6 +6,7 @@ import i18n from "@/lib/i18n";
 const CHUNK_BYTES = 196608;
 const WINDOW = 4;
 const TRANSFER_TIMEOUT = 4200000;
+const IDLE_TIMEOUT = 90000;
 
 export function encodeBytes(bytes: Uint8Array) {
   let text = "";
@@ -38,11 +39,18 @@ export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe"> & { waitReady?
     let pumping = false;
     let ended = false;
     let settled = false;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+
+    function pulse() {
+      clearTimeout(idle);
+      idle = setTimeout(() => finish(i18n.t("传输超时（长时间无响应）")), IDLE_TIMEOUT);
+    }
 
     function finish(error?: string) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(idle);
       unsubscribe();
       options.signal?.removeEventListener("abort", cancel);
       if (error) mesh.send({ type: "file_abort", transferId });
@@ -83,12 +91,15 @@ export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe"> & { waitReady?
     const unsubscribe = mesh.subscribe((frame) => {
       if (frame.transferId !== transferId) return;
       if (frame.type === "file_targets_ready") {
+        pulse();
         ready = Array.isArray(frame.targets) ? frame.targets as string[] : [];
         void pump();
       } else if (frame.type === "file_ack" && typeof frame.peerId === "string" && typeof frame.seq === "number") {
+        pulse();
         acknowledgements.set(frame.peerId, frame.seq);
         void pump();
       } else if (frame.type === "file_target_status" && typeof frame.peerId === "string" && typeof frame.status === "string") {
+        pulse();
         if (!["done", "error", "skipped"].includes(frame.status)) return;
         results.set(frame.peerId, { status: frame.status, error: frame.error as string | undefined, path: frame.path as string | undefined });
         if (targets.every((target) => results.has(target))) finish();
@@ -103,8 +114,8 @@ export function uploadFile(mesh: Pick<Mesh, "send" | "subscribe"> & { waitReady?
     else if (!targets.length) finish(i18n.t("WebSocket 未连接"));
     else void (async () => {
       const frame = { type: "file_begin", transferId, mode: "upload", name: file.name, size: file.size, targets, ...options.destination, idemKeys: options.idemKeys };
-      if (mesh.send(frame)) return;
-      if (mesh.waitReady && await mesh.waitReady() && mesh.send(frame)) return;
+      if (mesh.send(frame)) { pulse(); return; }
+      if (mesh.waitReady && await mesh.waitReady() && mesh.send(frame)) { pulse(); return; }
       finish(i18n.t("WebSocket 未连接（重连超时）"));
     })();
   });
@@ -115,6 +126,9 @@ export function saveBlob(blob: Blob, filename: string, cleanup?: () => void) {
   const link = document.createElement("a");
   link.href = address;
   link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
   link.click();
-  setTimeout(() => { URL.revokeObjectURL(address); cleanup?.(); }, 1000);
+  link.remove();
+  setTimeout(() => { URL.revokeObjectURL(address); cleanup?.(); }, 60000);
 }

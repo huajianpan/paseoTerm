@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Monitor, RotateCw } from "lucide-react";
 import { ActionIcon, Alert, Button, Flexbox, InputPassword, Skeleton, Text } from "@lobehub/ui";
 import { useConsoleShell } from "@lobehub/ui/dashboard";
+import { HelpTip } from "@/components/form-tools";
 import { Pager } from "@/components/page-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
 import type { usePeers } from "@/hooks/use-peers";
@@ -23,6 +24,7 @@ export function SessionForm({ onSignedIn }: { onSignedIn: () => void }) {
     }
     setError("");
     setPending(true);
+    let succeeded = false;
     try {
       const response = await fetch("/api/session", {
         method: "POST",
@@ -35,6 +37,7 @@ export function SessionForm({ onSignedIn }: { onSignedIn: () => void }) {
         setError(response.status === 401 ? t("令牌无效，请重试") : t("登录失败（HTTP {{status}}）", { status: response.status }));
         return;
       }
+      succeeded = true;
       form.reset();
       const params = new URLSearchParams(window.location.search);
       const dommapHost = params.get("dommap_host");
@@ -47,19 +50,20 @@ export function SessionForm({ onSignedIn }: { onSignedIn: () => void }) {
     } catch {
       setError(t("无法连接到登录接口，请重试"));
     } finally {
-      setPending(false);
+      if (!succeeded) setPending(false);
     }
   }
 
   return (
     <form onSubmit={signIn}>
       <Flexbox gap={8}>
-        <label htmlFor={inputId}>
-          <Text type="secondary" fontSize={12}>{t("输入现有 PaseoTerm 令牌以访问控制台。")}</Text>
-        </label>
+        <Flexbox horizontal align="center" gap={4}>
+          <label htmlFor={inputId} style={{ fontSize: 13, fontWeight: 500 }}>{t("PaseoTerm 令牌")}</label>
+          <HelpTip label={t("PaseoTerm 令牌")} text={t("输入现有 PaseoTerm 令牌以访问控制台。")} />
+        </Flexbox>
         <InputPassword id={inputId} name="token" autoComplete="off" placeholder={t("PaseoTerm 令牌")} required disabled={pending} />
         {error && <Alert type="error" title={error} showIcon />}
-        <Button type="primary" htmlType="submit" block loading={pending} disabled={pending}>
+        <Button variant="primary" htmlType="submit" block loading={pending} disabled={pending}>
           {pending ? t("正在登录…") : t("登录")}
         </Button>
       </Flexbox>
@@ -103,12 +107,12 @@ export function PeerPanel({ state, refresh }: ReturnType<typeof usePeers>) {
           <Text id={headingId} as="h2" fontSize={14} strong style={{ margin: 0 }}>{t("设备")}</Text>
           {online !== null && <Text type="secondary" fontSize={12}>{t("{{count}} 台在线", { count: online })}</Text>}
           {(state.status === "ready" || state.status === "error") && (
-            <ActionIcon icon={RotateCw} title={t("刷新设备列表")} size="small" loading={refreshing} onClick={() => { setRefreshing(true); refresh(); }} style={{ marginInlineStart: "auto" }} />
+            <ActionIcon icon={RotateCw} title={t("刷新设备列表")} aria-label={t("刷新设备列表")} size="small" loading={refreshing} onClick={() => { setRefreshing(true); refresh(); }} style={{ marginInlineStart: "auto" }} />
           )}
         </Flexbox>
         {state.status === "loading" && (
           <Flexbox gap={8} role="status">
-            <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden" }}>{t("正在加载设备")}</span>
+            <span className="mesh-visually-hidden">{t("正在加载设备")}</span>
             <Skeleton width="100%" height={36} />
             <Skeleton width="100%" height={36} />
           </Flexbox>

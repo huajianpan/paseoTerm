@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import type { Mesh, MeshFrame } from "@/hooks/use-mesh";
 import type { Peer } from "@/hooks/use-peers";
 import { decodeBytes } from "@/lib/file-transfer";
-import { isChannelOfflineError } from "@/lib/api";
+import { errorMessage, isChannelOfflineError } from "@/lib/api";
 import i18n from "@/lib/i18n";
 
 export type FileEntry = { name: string; kind: string; size?: number; modifiedAt?: number; mime?: string };
@@ -174,9 +174,16 @@ export function readStream(mesh: Channel, file: FileRef, limit: number, options:
     let name = file.name;
     let ended = false;
     let settled = false;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+
+    function pulse() {
+      clearTimeout(idle);
+      idle = setTimeout(() => fail(i18n.t("流式读取超时（长时间无数据）")), 90000);
+    }
 
     function cleanup() {
       clearTimeout(timer);
+      clearTimeout(idle);
       unsubscribe();
       options.signal?.removeEventListener("abort", abort);
     }
@@ -194,16 +201,18 @@ export function readStream(mesh: Channel, file: FileRef, limit: number, options:
       if (frame.transferId !== transferId || settled) return;
       if (frame.type === "file_error") { fail(String(frame.error || i18n.t("读取失败"))); return; }
       if (frame.type === "file_begin" && !sink) {
+        pulse();
         const size = Number(frame.size);
         if (!Number.isSafeInteger(size) || size < 0 || size > limit) { fail(i18n.t("文件大小无效或超过当前流式读取上限")); return; }
         expected = size;
         name = String(frame.name || name);
         sink = createSink(transferId, size);
-        void sink.catch((error) => fail(String(error)));
+        void sink.catch((error) => fail(errorMessage(error)));
         return;
       }
       if (!sink || ended) return;
       if (frame.type === "file_chunk") {
+        pulse();
         const index = Number(frame.seq);
         if (!Number.isSafeInteger(index) || index < 0 || index > sequence + 4) { fail(i18n.t("下载分块序号异常")); return; }
         if (index < sequence || parts.has(index)) return;
@@ -229,8 +238,9 @@ export function readStream(mesh: Channel, file: FileRef, limit: number, options:
             options.progress?.(bytes, expected);
           });
         }
-        void chain.catch((error) => fail(String(error)));
+        void chain.catch((error) => fail(errorMessage(error)));
       } else if (frame.type === "file_end") {
+        pulse();
         ended = true;
         const output = sink;
         void chain.then(async () => {
@@ -244,13 +254,13 @@ export function readStream(mesh: Channel, file: FileRef, limit: number, options:
           cleanup();
           mesh.send({ type: "file_done", transferId });
           resolve({ blob, name, dispose: writer.dispose });
-        }).catch((error) => fail(String(error)));
+        }).catch((error) => fail(errorMessage(error)));
       }
     });
     const timer = setTimeout(() => fail(i18n.t("流式读取超时")), 4200000);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    else void sendWhenReady(mesh, { type: "file_begin", transferId, mode: "download", sourcePeerId: file.peerId, path: file.path }).then((sent) => { if (!sent) fail(i18n.t("WebSocket 未连接（重连超时）")); });
+    else void sendWhenReady(mesh, { type: "file_begin", transferId, mode: "download", sourcePeerId: file.peerId, path: file.path }).then((sent) => { if (!sent) fail(i18n.t("WebSocket 未连接（重连超时）")); else pulse(); });
   });
 }
 
@@ -282,11 +292,16 @@ export function legacyCopy(mesh: Channel, source: FileRef, relative: string, pee
 }
 
 const mediaTypes: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
   mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac", m4a: "audio/mp4", aac: "audio/aac", opus: "audio/ogg",
   mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", ogv: "video/ogg", m4v: "video/mp4", mkv: "video/x-matroska",
 };
 
+export function isSvgFile(name: string, mime?: string) {
+  return /\.svg$/i.test(name) || mime?.toLowerCase().split(";")[0].trim() === "image/svg+xml";
+}
+
 export function mediaType(name: string, mime?: string) {
+  if (isSvgFile(name, mime)) return undefined;
   return mime && /^(?:image|video|audio)\//.test(mime) ? mime : mediaTypes[name.split(".").at(-1)?.toLowerCase() || ""];
 }

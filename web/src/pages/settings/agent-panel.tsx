@@ -1,17 +1,28 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AutoComplete, Block, Button, Flexbox, Input, Switch, Tag, Text } from "@lobehub/ui";
 import { Choice, ConfirmAction, Field, MODE_OPTIONS } from "@/components/form-tools";
 import { Feedback, Pager } from "@/components/page-tools";
 import { useAction, useResource } from "@/hooks/use-resource";
+import { useBusRefresh } from "@/hooks/use-bus-refresh";
 import { api } from "@/lib/api";
+import type { BusEvent } from "@/lib/event-bus";
 import { uiMessage } from "@/lib/message";
+
+const LLM_SETTINGS_EVENT = "llm-settings:changed" as BusEvent;
 
 export type Endpoint = { id: string; name: string; baseUrl: string; keyHint: string; hasKey: boolean; defaultModel: string; maxRetries: number; isDefault: boolean; models: { name: string }[] };
 
 // 模型输入：可自由输入型号（不要求在清单内），清单只作补全建议；用 Lobe AutoComplete 的锚定下拉替代原生 datalist（原生下拉全屏高、无样式）。值经隐藏 input 进 FormData。
-function ModelInput({ id, name, defaultValue, models, placeholder }: { id: string; name: string; defaultValue?: string; models: string[]; placeholder?: string }) {
-  const [value, setValue] = useState(defaultValue ?? "");
+function ModelInput({ id, name, defaultValue, value: controlledValue, onChange: controlledOnChange, models, placeholder }: {
+  id: string; name: string; defaultValue?: string; value?: string; onChange?: (value: string) => void; models: string[]; placeholder?: string;
+}) {
+  const [inner, setInner] = useState(defaultValue ?? "");
+  const value = controlledValue !== undefined ? controlledValue : inner;
+  const setValue = (next: string) => {
+    if (controlledOnChange) controlledOnChange(next);
+    else setInner(next);
+  };
   return (
     <>
       <AutoComplete id={id} value={value} onChange={setValue} options={models.slice(0, 500)} placeholder={placeholder} style={{ width: "100%" }} />
@@ -54,29 +65,30 @@ function SectionTitle({ children }: { children: string }) {
   return <Text as="h2" fontSize={16} strong style={{ margin: 0 }}>{children}</Text>;
 }
 
-function carriedNumbers(settings: Settings) {
-  return Object.fromEntries(numberSections.flatMap((section) => section.fields.map(([name]) => {
-    const value = settings[name];
-    return [name, name === "xcopySshWindow" && (value === null || value === undefined || value === "") ? null : Number(value ?? 0)];
-  })));
-}
-
 function BasicsForm({ settings, endpoints, onSaved }: { settings: Settings; endpoints: Endpoint[]; onSaved: (next: Settings) => void }) {
   const { t } = useTranslation();
   const formId = useId();
   const [endpoint, setEndpoint] = useState(String(settings.activeEndpointId ?? ""));
+  const [activeModel, setActiveModel] = useState(String(settings.activeModel ?? ""));
   const [mode, setMode] = useState(String(settings.defaultMode || "ask"));
   const result = useAction();
+
+  useEffect(() => {
+    setEndpoint(String(settings.activeEndpointId ?? ""));
+    setActiveModel(String(settings.activeModel ?? ""));
+    setMode(String(settings.defaultMode || "ask"));
+  }, [settings.activeEndpointId, settings.activeModel, settings.defaultMode]);
+
   const active = endpoints.find((item) => item.id === endpoint) ?? endpoints.find((item) => item.isDefault) ?? endpoints[0];
+  const effectiveModel = activeModel.trim() || active?.defaultModel || t("未配置");
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
     void result.perform(async () => {
       const { settings: saved } = await api<{ settings: Settings }>("/api/llm/settings", "PUT", {
-        ...carriedNumbers(settings), activeEndpointId: endpoint, activeModel: String(fields.get("activeModel") ?? "").trim(), defaultMode: mode,
-        webSearchProvider: String(settings.webSearchProvider || "tavily"), webSearchApiKey: "", webSearchClearKey: false,
-        redactToolResults: Boolean(settings.redactToolResults),
+        activeEndpointId: endpoint,
+        activeModel: activeModel.trim(),
+        defaultMode: mode,
       });
       onSaved(saved);
     }, t("端点与模型已保存"));
@@ -90,10 +102,10 @@ function BasicsForm({ settings, endpoints, onSaved }: { settings: Settings; endp
             <SectionTitle>{t("云端 Agent")}</SectionTitle>
             <div className="form-grid">
               <Field label={t("当前端点")} htmlFor={`${formId}-endpoint`}><Choice id={`${formId}-endpoint`} value={endpoint} onChange={setEndpoint} options={[{ value: "", label: t("使用默认端点") }, ...endpoints.map((item) => ({ value: item.id, label: item.name }))]} /></Field>
-              <Field label={t("当前模型")} htmlFor={`${formId}-model`}><ModelInput id={`${formId}-model`} name="activeModel" defaultValue={String(settings.activeModel ?? "")} models={(active?.models ?? []).map((model) => model.name)} placeholder={t("留空使用端点默认模型")} /></Field>
+              <Field label={t("当前模型")} htmlFor={`${formId}-model`}><ModelInput id={`${formId}-model`} name="activeModel" value={activeModel} onChange={setActiveModel} models={(active?.models ?? []).map((model) => model.name)} placeholder={t("留空使用端点默认模型")} /></Field>
               <Field label={t("运行模式")} htmlFor={`${formId}-mode`}><Choice id={`${formId}-mode`} value={mode} onChange={setMode} options={MODE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} /></Field>
             </div>
-            <Text type="secondary" fontSize={12}>{t("生效端点 {{endpoint}} · 生效模型 {{model}}", { endpoint: active?.name || t("未配置"), model: String(settings.activeModel || active?.defaultModel || t("未配置")) })}</Text>
+            <Text type="secondary" fontSize={12}>{t("生效端点 {{endpoint}} · 生效模型 {{model}}", { endpoint: active?.name || t("未配置"), model: effectiveModel })}</Text>
           </Flexbox>
         </Block>
         <Feedback error={result.error} message={result.message} />
@@ -111,6 +123,11 @@ function RuntimeForm({ settings, onSaved }: { settings: Settings; onSaved: (next
   const [redact, setRedact] = useState(Boolean(settings.redactToolResults));
   const result = useAction();
 
+  useEffect(() => {
+    setProvider(String(settings.webSearchProvider || "tavily"));
+    setRedact(Boolean(settings.redactToolResults));
+  }, [settings.webSearchProvider, settings.redactToolResults]);
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -121,8 +138,11 @@ function RuntimeForm({ settings, onSaved }: { settings: Settings; onSaved: (next
     })));
     void result.perform(async () => {
       const { settings: saved } = await api<{ settings: Settings }>("/api/llm/settings", "PUT", {
-        ...numbers, activeEndpointId: String(settings.activeEndpointId ?? ""), activeModel: String(settings.activeModel ?? ""), defaultMode: String(settings.defaultMode || "ask"),
-        webSearchProvider: provider, webSearchApiKey: fields.get("webSearchApiKey"), webSearchClearKey: clearKey, redactToolResults: redact,
+        ...numbers,
+        webSearchProvider: provider,
+        webSearchApiKey: fields.get("webSearchApiKey"),
+        webSearchClearKey: clearKey,
+        redactToolResults: redact,
       });
       const key = form.elements.namedItem("webSearchApiKey") as HTMLInputElement;
       key.value = "";
@@ -215,6 +235,7 @@ export function AgentPanel({ onChange, view }: { onChange: () => void; view: "en
   const { t } = useTranslation();
   const settings = useResource<{ settings: Settings }>("/api/llm/settings");
   const endpoints = useResource<{ endpoints: Endpoint[] }>("/api/llm/endpoints");
+  const emit = useBusRefresh([LLM_SETTINGS_EVENT], () => { settings.reload(); endpoints.reload(); });
   const [editing, setEditing] = useState<Endpoint | null>();
   const [deleting, setDeleting] = useState<Endpoint>();
   const [page, setPage] = useState(0);
@@ -237,7 +258,7 @@ export function AgentPanel({ onChange, view }: { onChange: () => void; view: "en
             <SectionTitle>{t("模型端点")}</SectionTitle>
             <Button htmlType="button" variant="outline" size="small" onClick={() => setEditing(null)}>{t("添加端点")}</Button>
           </Flexbox>
-          {!items.length && <Text type="secondary" fontSize={14}>{endpoints.loading ? t("正在读取端点…") : t("暂无端点")}</Text>}
+          {!items.length && !endpoints.error && <Text type="secondary" fontSize={14}>{endpoints.loading ? t("正在读取端点…") : t("暂无端点")}</Text>}
           {items.slice(displayed * 12, (displayed + 1) * 12).map((item) => (
             <Flexbox key={item.id} gap={8} style={{ borderTop: "1px solid var(--lobe-color-border)", paddingTop: 12 }}>
               <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
@@ -250,9 +271,11 @@ export function AgentPanel({ onChange, view }: { onChange: () => void; view: "en
                 <Button htmlType="button" size="small" variant="outline" disabled={result.busy} onClick={() => setEditing(item)}>{t("编辑")}</Button>
                 <Button htmlType="button" size="small" variant="outline" disabled={result.busy} onClick={() => void result.perform(async () => {
                   const fetched = await api<{ endpoint: Endpoint }>(`${endpointPath(item)}/fetch-models`, "POST", {});
-                  setEditing(fetched.endpoint); reload();
+                  setEditing((cur) => cur && cur.id === item.id ? { ...cur, models: fetched.endpoint.models } : cur);
+                  reload();
+                  emit(LLM_SETTINGS_EVENT);
                 }, t("模型列表已更新"))}>{t("拉取模型")}</Button>
-                {!item.isDefault && <Button htmlType="button" size="small" variant="ghost" disabled={result.busy} onClick={() => void result.perform(async () => { await api(`${endpointPath(item)}/default`, "POST", {}); reload(); }, uiMessage("默认端点已更新"))}>{t("设为默认")}</Button>}
+                {!item.isDefault && <Button htmlType="button" size="small" variant="ghost" disabled={result.busy} onClick={() => void result.perform(async () => { await api(`${endpointPath(item)}/default`, "POST", {}); reload(); emit(LLM_SETTINGS_EVENT); }, uiMessage("默认端点已更新"))}>{t("设为默认")}</Button>}
                 <Button htmlType="button" size="small" variant="ghost" danger disabled={result.busy} onClick={() => setDeleting(item)}>{t("删除")}</Button>
               </Flexbox>
             </Flexbox>
@@ -261,18 +284,18 @@ export function AgentPanel({ onChange, view }: { onChange: () => void; view: "en
           {editing !== undefined && (
             <Flexbox gap={12} style={{ borderTop: "1px solid var(--lobe-color-border)", paddingTop: 12 }}>
               <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{editing ? t("编辑 {{name}}", { name: editing.name }) : t("添加端点")}</Text>
-              <EndpointForm key={editing?.id ?? "new"} endpoint={editing ?? undefined} onCancel={() => setEditing(undefined)} onSave={() => { setEditing(undefined); result.setMessage(uiMessage("端点已保存")); reload(); }} />
+              <EndpointForm key={editing?.id ?? "new"} endpoint={editing ?? undefined} onCancel={() => setEditing(undefined)} onSave={() => { setEditing(undefined); result.setMessage(uiMessage("端点已保存")); reload(); emit(LLM_SETTINGS_EVENT); }} />
             </Flexbox>
           )}
         </Flexbox>
       </Block>
       )}
-      {settings.data && view === "endpoints" && <BasicsForm settings={settings.data.settings} endpoints={items} onSaved={(saved) => { settings.setData({ settings: saved }); onChange(); }} />}
-      {settings.data && view === "runtime" && <RuntimeForm settings={settings.data.settings} onSaved={(saved) => { settings.setData({ settings: saved }); onChange(); }} />}
+      {settings.data && view === "endpoints" && <BasicsForm settings={settings.data.settings} endpoints={items} onSaved={(saved) => { settings.setData({ settings: saved }); emit(LLM_SETTINGS_EVENT); onChange(); }} />}
+      {settings.data && view === "runtime" && <RuntimeForm settings={settings.data.settings} onSaved={(saved) => { settings.setData({ settings: saved }); emit(LLM_SETTINGS_EVENT); onChange(); }} />}
       {deleting && <ConfirmAction title={t("删除模型端点")} description={t("删除「{{name}}」？", { name: deleting.name })} onClose={() => setDeleting(undefined)} action={async () => {
         await api(endpointPath(deleting), "DELETE");
         if (editing?.id === deleting.id) setEditing(undefined);
-        result.setMessage(uiMessage("端点已删除")); reload();
+        result.setMessage(uiMessage("端点已删除")); reload(); emit(LLM_SETTINGS_EVENT);
       }} />}
     </Flexbox>
   );

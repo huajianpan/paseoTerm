@@ -5,7 +5,7 @@
 > 来源：2026-11-18 用户在分聊里的设想（多个 Paseo 拉进一个群、互相 @、主 Agent 召唤、批量执行命令）。
 > 本机实测基准（2026-11-18 20:24 +08:00）：Paseo daemon 0.15.4 在跑（127.0.0.1:6767），
 > `paseo host ls` 为空（还没注册过任何 peer），`daemon.mcp.injectIntoAgents = true`，
-> serverId `srv_demo_hub`（见 ~/TOOLS.md）。muse provider 因指纹不匹配仍不可用——注册表要如实上报各机可用 provider，别派活给起不来的模型。
+> serverId `srv_yQkgP0HbFzXl`（见 ~/TOOLS.md）。muse provider 因指纹不匹配仍不可用——注册表要如实上报各机可用 provider，别派活给起不来的模型。
 
 ## 结论先行
 
@@ -48,6 +48,7 @@
    可包装成 `命令; echo __DONE_$?` 抓输出和退出码（能用，但有终端杂讯）。
    更干净的走法：机器本来就能 SSH 连的话，Adapter 直接 SSH exec，拿干净 stdout/stderr/退出码；
    Paseo 只管 Agent 那条线。批量运维推荐 SSH 通道，终端通道当兜底。
+   （后续新增的 Kettu 通道同样提供 exec、文件与终端能力；现行三通道统一按 Paseo>Kettu>SSH 降级。）
    预置脚本还有第三条路：`paseo script start <name>` 批量启停各机 `paseo.json` 配好的脚本。
 
 ## 批量引擎必须定死的规则
@@ -90,9 +91,9 @@
 
 | peer | serverId | relay | 实测 | providers（provider ls） | 备注 |
 |---|---|---|---|---|---|
-| A | `srv_demo_a` | 自建 `relay.example.com:443` | CLI 直连通（首连超时、重试即通；有 1 个已关闭 Agent：codex/gpt-5.5，cwd `E:\ubuntu\app`，疑似 Windows 机）；但原生 host 注册报 `unsupported_capability`（"Update the destination daemon to use connected hosts"）——A 的 daemon 版本偏旧，不支持 connected-hosts，需在 A 机上升级 Paseo 后原生注册才在线；paseoTerm 的 Adapter/CLI 路线不受影响，现在就能派活 | claude / codex / copilot / opencode / pi / codebuddy-code 可用，omp 禁用 | registrationId `hst_e83b74af-1f88-49ad-9ca5-43f7e69f5c11`（status: error，见左） |
-| B | `srv_demo_b` | 官方 `relay.paseo.sh:443` | 通（Agent 列表为空），原生 host 注册 **online**；但 2026-11-19 深查：provider 加载完成后**全部 unavailable/error**（claude/codex/pi/opencode/copilot unavailable，muse/agy 不在 PATH）——daemon 是空壳，需在 B 机装好并登录至少一个 Agent CLI 才能真正派活 | 仅“已配置”：claude / codex / copilot / opencode / pi / antigravity / muse（当前均不可用） | registrationId `hst_36f33216-04d0-47df-bbf5-114e4202d8f4` |
-| 本机 | `srv_demo_hub` | 官方 relay | 本地 daemon | claude / codex / opencode / pi 可用，muse 不可用（指纹不匹配） | 枢纽/注册方 |
+| A | `srv_o8CtnstfictY` | 自建 `paseo.351152.xyz:443` | CLI 直连通（首连超时、重试即通；有 1 个已关闭 Agent：codex/gpt-5.5，cwd `E:\ubuntu\app`，疑似 Windows 机）；但原生 host 注册报 `unsupported_capability`（"Update the destination daemon to use connected hosts"）——A 的 daemon 版本偏旧，不支持 connected-hosts，需在 A 机上升级 Paseo 后原生注册才在线；paseoTerm 的 Adapter/CLI 路线不受影响，现在就能派活 | claude / codex / copilot / opencode / pi / codebuddy-code 可用，omp 禁用 | registrationId `hst_e83b74af-1f88-49ad-9ca5-43f7e69f5c11`（status: error，见左） |
+| B | `srv_iKia7rXG1fnD` | 官方 `relay.paseo.sh:443` | 通（Agent 列表为空），原生 host 注册 **online**；但 2026-11-19 深查：provider 加载完成后**全部 unavailable/error**（claude/codex/pi/opencode/copilot unavailable，muse/agy 不在 PATH）——daemon 是空壳，需在 B 机装好并登录至少一个 Agent CLI 才能真正派活 | 仅“已配置”：claude / codex / copilot / opencode / pi / antigravity / muse（当前均不可用） | registrationId `hst_36f33216-04d0-47df-bbf5-114e4202d8f4` |
+| 本机 | `srv_yQkgP0HbFzXl` | 官方 relay | 本地 daemon | claude / codex / opencode / pi 可用，muse 不可用（指纹不匹配） | 枢纽/注册方 |
 
 经验：经 relay 的首连经常超时一两次（本机 VM 出站直连慢），重试即可通——Adapter 必须内置重试+连接预热，不能把首连超时当离线。
 派活冒烟（2026-11-19）：本机 peer 全链路实测通过（`paseo run --provider pi` → wait → logs，Agent 回复含主机名 htch-runtime + MESH_OK；中途发现本地 API 门面随 VM 替换停了，重启 server.py 后通过）。B 因无可用 provider 派不了活（见上表）。paseoTerm MVP-1 代码已建成（worker/ + adapter/ + test-harness 26/26 通过），部署卡在 Cloudflare 凭据：Secure Vault 里存的 CF token 已失效（403/9109），deploy/deploy.py 幂等，凭据修好重跑即完成。
@@ -114,7 +115,7 @@
   首次连接 Host Key 指纹确认、SFTP 文件管理、其 CLI 模式（`edgessh exec "主机" -- 'cmd'` /
   `edgessh get` 按需连接、用完断开、带超时和输出上限）→ 对应我们的批量 exec API 与 paseoTerm 工具。
   不借：地球可视化、HTTP 端口转发（一期不做）、单管理员以外的东西（它本就 single-admin，正合个人用）。
-- **三种 SSH/文件通道，分工要分清**：
+- **三种 SSH/文件通道，分工要分清**（Kettu 是后续新增的第三类设备通道，同样提供 exec、文件与终端能力，走 `core:forward` 做服务转发）：
   1. 人用 WebSSH：你在群聊网页里点任意一台 peer，直接开 EdgeSSH 式终端/SFTP（Worker 直连目标 SSH）；
   2. Agent 批量 exec：Router 调 SSH exec（公网可达的主机走 Worker 的 EdgeSSH 通道；
      只有局域网地址的主机走它本机 Adapter 在内网执行后回报）；

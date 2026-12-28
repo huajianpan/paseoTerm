@@ -90,9 +90,32 @@ export function runState(status: string) {
   return { label: i18n.t(state.label), variant: state.variant };
 }
 
+const runModes: Record<string, string> = {
+  plan: "规划",
+  ask: "询问",
+  auto: "自动",
+  bypass: "全权",
+};
+
+export function runModeLabel(mode?: string) {
+  if (!mode) return "";
+  return Object.hasOwn(runModes, mode) ? i18n.t(runModes[mode]) : mode;
+}
+
 export function elapsed(value = 0) {
   const seconds = Math.max(0, Math.floor(value / 1000));
   return seconds >= 60 ? i18n.t("{{m}} 分 {{s}} 秒", { m: Math.floor(seconds / 60), s: seconds % 60 }) : i18n.t("{{s}} 秒", { s: seconds });
+}
+
+export function liveElapsed(run: Pick<Run, "status" | "created" | "updated" | "elapsedMs">, nowTs: number) {
+  if (LIVE_RUNS.includes(run.status) && run.created > 0) {
+    return Math.max(run.elapsedMs || 0, nowTs - run.created);
+  }
+  if (run.created > 0 && run.updated >= run.created) {
+    const duration = run.updated - run.created;
+    return run.elapsedMs > 0 ? Math.min(run.elapsedMs, duration) : duration;
+  }
+  return run.elapsedMs || 0;
 }
 
 export function runHeartbeat(run: Run) {

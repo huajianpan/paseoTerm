@@ -22,7 +22,7 @@ export MESH_URL='https://<控制台域名>'
 | 命令 | 行为 |
 | --- | --- |
 | `mesh --help` / `mesh -h` / `mesh help` | 显示帮助。省略命令时也显示帮助。 |
-| `mesh peers` | 列出设备及其 @ 名、在线状态、通道和分组。 |
+| `mesh peers` | 列出设备及其 @ 名、在线状态、云端通道（Paseo/Kettu/SSH）和分组。 |
 | `mesh log [-n N]` | 读取主会话最近的消息，按时间顺序显示。 |
 | `mesh tasks [-n N]` | 读取平台最近的任务，显示设备、类型、状态和简要输入。 |
 | `mesh send '<消息>' [--attach '<文件路径>' …]` | 发送消息。`--attach` 之后的参数都是附件路径。 |

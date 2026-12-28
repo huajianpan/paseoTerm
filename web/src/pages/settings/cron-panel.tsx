@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { Block, Button, Flexbox, Input, Tabs, Tag, Text } from "@lobehub/ui";
+import { Block, Button, Flexbox, Input, Tabs, Tag, Text, Tooltip } from "@lobehub/ui";
 import { Modal } from "@/components/page-dialogs";
-import { Choice, ConfirmAction, Field } from "@/components/form-tools";
+import { Choice, ConfirmAction, Field, HelpTip } from "@/components/form-tools";
 import { CodeBlock } from "@/components/markdown";
 import { Feedback, Pager } from "@/components/page-tools";
 import { RunStatusBadge } from "@/components/run-status-badge";
@@ -13,7 +13,7 @@ import { usePagePolling } from "@/hooks/use-page-active";
 import { api } from "@/lib/api";
 import { uiMessage } from "@/lib/message";
 import { runStatus } from "@/lib/runs";
-import { CronEditor, zonedTime, type CronDefaults, type CronJob } from "@/pages/settings/cron-editor";
+import { CRON_REASONS, CronEditor, zonedTime, type CronDefaults, type CronJob } from "@/pages/settings/cron-editor";
 
 type Log = {
   id: string; jobName: string; peerName: string; kind: string; trigger: string; status: string; reason?: string; attempt: number;
@@ -23,6 +23,7 @@ type Log = {
 type LogData = { logs: Log[]; nextCursor: string | null; filters: { job_id: string; job_name: string }[]; peerFilters: { peer_id: string; peer_name: string }[] };
 type Config = { retentionDays: number; outputChars: number; webhookTimeoutSeconds: number; misfireGraceSeconds: number };
 const cronStatuses: Record<string, string> = { ...runStatus, enabled: "已启用", paused: "已暂停", ended: "已结束", pending: "待发送", retry_wait: "待重试", not_requested: "未触发", sent: "已发送", sending: "正在发送" };
+const cronReasons = CRON_REASONS;
 const triggers: Record<string, string> = { scheduled: "定时", manual: "手动", retry: "重试", test: "测试通知", validation: "校验" };
 const configFields = [
   ["retentionDays", "任务日志保留时长（天）", 1, 3650], ["outputChars", "日志摘要上限（字符）", 100, 8000],
@@ -44,9 +45,13 @@ function CronConfig({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal open onCancel={() => { if (!result.busy) onClose(); }} title={t("定时任务全局设置")} footer={null}>
+    <Modal open onCancel={() => { if (!result.busy) onClose(); }} title={(
+      <Flexbox horizontal align="center" gap={6}>
+        <span>{t("定时任务全局设置")}</span>
+        <HelpTip label={t("定时任务全局设置")} help={t("管理日志保留、Webhook 超时和补跑宽限。")} />
+      </Flexbox>
+    )} footer={null}>
       <Flexbox gap={12}>
-        <Text type="secondary" fontSize={14}>{t("管理日志保留、Webhook 超时和补跑宽限。")}</Text>
         {resource.data && (
           <form onSubmit={save}>
             <Flexbox gap={12}>
@@ -71,12 +76,13 @@ function LogCard({ log }: { log: Log }) {
   const navigate = useNavigate();
   const notify = log.notificationStatus || "not_requested";
   const status = log.trigger === "test" ? notify : log.status;
+  const reasonLabel = (code?: string) => (code ? t(cronReasons[code] ?? code) : "");
   return (
     <Block variant="outlined" padding={12}>
       <Flexbox gap={8}>
         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
           <Text strong fontSize={14}>{log.jobName}</Text>
-          <RunStatusBadge status={status} label={t(cronStatuses[status])} />
+          <RunStatusBadge status={status} label={t(cronStatuses[status] ?? status)} />
         </Flexbox>
         <Text type="secondary" fontSize={12}>{log.peerName || "—"} · {t(triggers[log.trigger] ?? log.trigger)} · {log.kind === "agent" ? t("主 Agent") : t("命令")} · {t("第 {{n}} 次", { n: log.attempt })}</Text>
         <dl className="log-grid" style={{ margin: 0, fontSize: 12 }}>
@@ -87,8 +93,8 @@ function LogCard({ log }: { log: Log }) {
             </div>
           ))}
         </dl>
-        {(log.exitCode != null || log.reason || log.truncated) && <Text type="secondary" fontSize={12}>{[log.exitCode == null ? "" : t("退出码 {{code}}", { code: log.exitCode }), log.reason, log.truncated ? t("输出已截断") : ""].filter(Boolean).join(" · ")}</Text>}
-        <Text type="secondary" fontSize={12}>{t("通知")} {t(cronStatuses[notify] ?? notify)}{log.notificationHttp ? ` · HTTP ${log.notificationHttp}` : ""}{log.notificationReason ? ` · ${log.notificationReason}` : ""}</Text>
+        {(log.exitCode != null || log.reason || log.truncated) && <Text type="secondary" fontSize={12}>{[log.exitCode == null ? "" : t("退出码 {{code}}", { code: log.exitCode }), reasonLabel(log.reason), log.truncated ? t("输出已截断") : ""].filter(Boolean).join(" · ")}</Text>}
+        <Text type="secondary" fontSize={12}>{t("通知")} {t(cronStatuses[notify] ?? notify)}{log.notificationHttp ? ` · HTTP ${log.notificationHttp}` : ""}{log.notificationReason ? ` · ${reasonLabel(log.notificationReason)}` : ""}</Text>
         {log.output && <CodeBlock wrap value={log.output} />}
         {log.taskId && <Text code fontSize={12} style={{ wordBreak: "break-all" }}>Task {log.taskId}</Text>}
         {log.runId && <div><Button htmlType="button" size="small" variant="outline" onClick={() => navigate(`/runs?run=${encodeURIComponent(log.runId!)}`)}>{t("查看 Agent 运行")}</Button></div>}
@@ -145,7 +151,7 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
         const skipped = records.filter((entry) => entry.status === "skipped");
         result.setMessage(running
           ? uiMessage("已触发 {{running}} 个节点{{skipped}}", { running, skipped: skipped.length ? uiMessage(" · {{count}} 个节点跳过", { count: skipped.length }) : "" })
-          : skipped.length ? uiMessage("本次未执行 · {{reason}}", { reason: skipped[0].reason ?? uiMessage("已跳过") }) : uiMessage("没有可执行的节点"));
+          : skipped.length ? uiMessage("本次未执行 · {{reason}}", { reason: skipped[0].reason ? uiMessage(cronReasons[skipped[0].reason] ?? skipped[0].reason) : uiMessage("已跳过") }) : uiMessage("没有可执行的节点"));
       }
     }, name === "copy" ? uiMessage("已复制为暂停的任务") : name === "toggle" ? item.enabled ? uiMessage("已暂停任务") : uiMessage("已启用任务") : "");
   }
@@ -175,7 +181,7 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
             label: t("任务"),
             children: (
               <Flexbox gap={12}>
-                {!items.length && <Text type="secondary" fontSize={14}>{jobs.loading ? t("正在读取任务…") : t("暂无定时任务")}</Text>}
+                {!items.length && !jobs.error && <Text type="secondary" fontSize={14}>{jobs.loading ? t("正在读取任务…") : t("暂无定时任务")}</Text>}
                 {items.slice(displayed * 12, (displayed + 1) * 12).map((item) => {
                   const state = item.enabled ? item.nextAt || item.activeStatus ? "enabled" : "ended" : "paused";
                   const names = (item.peerIds ?? [item.peerId]).map((id) => peers.find((entry) => entry.serverId === id)?.atName ?? t("节点已移除"));
@@ -184,8 +190,8 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
                       <Flexbox gap={8}>
                         <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
                           <Text strong fontSize={14}>{item.name}</Text>
-                          <Tag color="blue">{t(cronStatuses[state])}</Tag>
-                          {item.activeStatus && <RunStatusBadge status={item.activeStatus} label={t(cronStatuses[item.activeStatus])} />}
+                          <Tag color="blue">{t(cronStatuses[state] ?? state)}</Tag>
+                          {item.activeStatus && <RunStatusBadge status={item.activeStatus} label={t(cronStatuses[item.activeStatus] ?? item.activeStatus)} />}
                         </Flexbox>
                         <Text type="secondary" fontSize={12} ellipsis title={names.join(", ")}>{names.slice(0, 3).map((name) => `@${name}`).join(", ")}{names.length > 3 ? ` +${names.length - 3}` : ""} · {item.kind === "agent" ? t("主 Agent") : t("固定命令")}</Text>
                         <Text fontSize={12} style={{ wordBreak: "break-word" }}>{item.schedule.expression || item.schedule.local} · {item.schedule.timezone} · {t("下次")} {zonedTime(item.nextAt, item.schedule.timezone)} · {t("上次")} {item.lastStatus ? t(cronStatuses[item.lastStatus] ?? item.lastStatus) : "—"}</Text>
@@ -195,7 +201,15 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
                           <Button htmlType="button" size="small" variant="ghost" onClick={() => { setJob(item.id); setCursors([]); setTab("logs"); }}>{t("日志")}</Button>
                           <Button htmlType="button" size="small" variant="ghost" disabled={result.busy} onClick={() => action(item, "toggle")}>{item.enabled ? t("暂停") : t("启用")}</Button>
                           <Button htmlType="button" size="small" variant="ghost" disabled={result.busy} onClick={() => action(item, "copy")}>{t("复制")}</Button>
-                          <Button htmlType="button" size="small" variant="ghost" danger disabled={item.activeStatus === "running" || result.busy} onClick={() => setDeleting(item)}>{t("删除")}</Button>
+                          {item.activeStatus === "running" ? (
+                            <Tooltip title={t("任务正在运行中，结束后可删除")}>
+                              <span style={{ display: "inline-flex" }}>
+                                <Button htmlType="button" size="small" variant="ghost" danger disabled>{t("删除")}</Button>
+                              </span>
+                            </Tooltip>
+                          ) : (
+                            <Button htmlType="button" size="small" variant="ghost" danger disabled={result.busy} onClick={() => setDeleting(item)}>{t("删除")}</Button>
+                          )}
                         </Flexbox>
                       </Flexbox>
                     </Block>
@@ -214,7 +228,7 @@ export function CronPanel({ peers }: { peers: Peer[] }) {
                   <Choice label={t("按任务筛选日志")} value={job} onChange={(value) => { setJob(value); setCursors([]); }} options={[{ value: "", label: t("所有任务") }, ...Array.from(jobOptions, ([value, label]) => ({ value, label }))]} />
                   <Choice label={t("按节点筛选日志")} value={peer} onChange={(value) => { setPeer(value); setCursors([]); }} options={[{ value: "", label: t("所有节点") }, ...Array.from(peerOptions, ([value, label]) => ({ value, label }))]} />
                 </div>
-                {!logs.data?.logs.length && <Text type="secondary" fontSize={14}>{logs.loading ? t("正在读取日志…") : t("暂无执行日志")}</Text>}
+                {!logs.data?.logs.length && !logs.error && <Text type="secondary" fontSize={14}>{logs.loading ? t("正在读取日志…") : t("暂无执行日志")}</Text>}
                 {logs.data?.logs.map((log) => <LogCard key={log.id} log={log} />)}
                 <Flexbox horizontal gap={8} style={{ flexWrap: "wrap" }}>
                   <Button htmlType="button" variant="outline" size="small" disabled={!cursors.length} onClick={() => setCursors((items) => items.slice(0, -1))}>{t("上一页")}</Button>

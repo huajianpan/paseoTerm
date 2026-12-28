@@ -5,7 +5,7 @@ import { Block, Button, Flexbox, Spin, Text } from "@lobehub/ui";
 import { Drawer } from "@/components/page-dialogs";
 import { Feedback, timestamp } from "@/components/page-tools";
 import { api, errorMessage } from "@/lib/api";
-import type { FavoriteMessage, MessageCursor, MessageReference } from "@/lib/chat";
+import { compareMessageCursor, type FavoriteMessage, type MessageCursor, type MessageReference } from "@/lib/chat";
 
 const FAVORITES_PATH = "/api/message-favorites";
 
@@ -19,6 +19,7 @@ export function useChatFavorites(open: boolean) {
   const [busy, setBusy] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
   const writing = useRef(false);
+  const itemsRef = useRef<FavoriteMessage[]>([]);
 
   const load = useCallback(async (cursor?: MessageCursor) => {
     request.current?.abort();
@@ -31,8 +32,28 @@ export function useChatFavorites(open: boolean) {
       const path = cursor ? `${FAVORITES_PATH}?${new URLSearchParams({ before_ts: String(cursor.ts), before_id: cursor.id })}` : FAVORITES_PATH;
       const data = await api<{ favorites: FavoriteMessage[]; next: MessageCursor | null }>(path, "GET", undefined, controller.signal);
       if (controller.signal.aborted) return;
-      setItems((current) => cursor ? [...current, ...data.favorites.filter((item) => !current.some((existing) => existing.id === item.id))] : data.favorites);
-      setKnown((current) => new Set([...current, ...data.favorites.map((item) => item.id)]));
+      const previousItems = itemsRef.current;
+      setItems((current) => {
+        const nextItems = cursor
+          ? [...current, ...data.favorites.filter((item) => !current.some((existing) => existing.id === item.id))]
+          : data.favorites;
+        itemsRef.current = nextItems;
+        return nextItems;
+      });
+      setKnown((current) => {
+        const loadedIds = new Set(data.favorites.map((item) => item.id));
+        if (!cursor && !data.next) return loadedIds;
+        const updated = new Set(current);
+        if (!cursor) {
+          for (const prev of previousItems) {
+            if (!loadedIds.has(prev.id) && (!data.next || compareMessageCursor(prev, data.next) > 0)) {
+              updated.delete(prev.id);
+            }
+          }
+        }
+        for (const id of loadedIds) updated.add(id);
+        return updated;
+      });
       setNext(data.next);
     } catch (failure) {
       if (!controller.signal.aborted) setError(errorMessage(failure));
@@ -71,7 +92,11 @@ export function useChatFavorites(open: boolean) {
         else updated.delete(id);
         return updated;
       });
-      if (!saved) setItems((current) => current.filter((item) => item.id !== id));
+      if (!saved) setItems((current) => {
+        const nextItems = current.filter((item) => item.id !== id);
+        itemsRef.current = nextItems;
+        return nextItems;
+      });
       changed = true;
     } catch (failure) {
       setMutationError(errorMessage(failure));
@@ -82,7 +107,10 @@ export function useChatFavorites(open: boolean) {
     return changed;
   }
 
-  return { items, known, next, loading, error, mutationError, busy, load, remember, change };
+  const clearMutationError = useCallback(() => setMutationError(""), []);
+  const clearError = useCallback(() => setError(""), []);
+
+  return { items, known, next, loading, error, mutationError, busy, load, remember, change, clearError, clearMutationError };
 }
 
 export function ChatFavoritesDrawer({ open, favorites, onClose, onLocate }: {
@@ -93,8 +121,8 @@ export function ChatFavoritesDrawer({ open, favorites, onClose, onLocate }: {
     <Drawer open={open} onClose={onClose} title={t("收藏")} placement="right" width="min(100vw, 28rem)"
       styles={{ bodyContent: { overflowY: "auto", overflowX: "hidden", minWidth: 0 } }}>
       <Flexbox gap={8} style={{ minWidth: 0 }}>
-        <Feedback inline error={favorites.error} />
-        <Feedback error={favorites.mutationError} />
+        <Feedback inline error={favorites.error} onClose={favorites.clearError} />
+        <Feedback error={favorites.mutationError} onClose={favorites.clearMutationError} />
         {!favorites.loading && !favorites.error && !favorites.items.length && !favorites.next && (
           <Text type="secondary" fontSize={13}>{t("暂无收藏")}</Text>
         )}
@@ -103,7 +131,7 @@ export function ChatFavoritesDrawer({ open, favorites, onClose, onLocate }: {
             <Button htmlType="button" variant="ghost" className="mesh-favorite-target" onClick={() => onLocate(item)}>
               <Flexbox gap={4} style={{ minWidth: 0, width: "100%" }}>
                 <Flexbox horizontal align="center" gap={6} style={{ minWidth: 0, justifyContent: "space-between", flexWrap: "wrap" }}>
-                  <Text strong fontSize={12} ellipsis>{item.sender === "user" ? t("我") : item.sender}</Text>
+                  <Text strong fontSize={12} ellipsis>{item.sender === "user" ? t("我") : item.sender === "云端" ? t("云端") : item.sender}</Text>
                   <Text type="secondary" fontSize={11}>{timestamp(item.ts)}</Text>
                 </Flexbox>
                 <Text fontSize={13} className="mesh-favorite-snippet">{item.snippet || t("无文本正文")}</Text>

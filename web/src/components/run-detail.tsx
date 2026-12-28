@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "@/lib/i18n";
 import { Block, Button, Flexbox, Tabs, Text } from "@lobehub/ui";
@@ -13,7 +13,7 @@ import type { Mesh } from "@/hooks/use-mesh";
 import { usePageActive, usePagePolling } from "@/hooks/use-page-active";
 import { useResource } from "@/hooks/use-resource";
 import { api } from "@/lib/api";
-import { elapsed, LIVE_RUNS, runHeartbeat, runTokenUsage, type Run } from "@/lib/runs";
+import { elapsed, LIVE_RUNS, liveElapsed, runHeartbeat, runModeLabel, runTokenUsage, type Run } from "@/lib/runs";
 
 type Step = { id: string; stepNo: number; kind: string; toolName?: string; approval?: string; riskLevel?: string; argsJson?: string; resultJson?: string; outputId?: string; tokensIn: number; tokensOut: number; durationMs: number; created: number };
 
@@ -47,14 +47,45 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
   const [confirm, setConfirm] = useState(false);
   const [tab, setTab] = useState<string>();
   const [pulse, setPulse] = useState<Run>();
-  const run = pulse && pulse.updated >= (resource.data?.run.updated ?? 0) ? pulse : resource.data?.run;
+  const baseRun = resource.data?.run;
+  const run = useMemo(() => {
+    if (!pulse) return baseRun;
+    if (!baseRun) return pulse;
+    if (pulse.updated <= baseRun.updated) return baseRun;
+    return {
+      ...baseRun,
+      ...pulse,
+      finalText: pulse.finalText || baseRun.finalText,
+      currentStepSummary: pulse.currentStepSummary || baseRun.currentStepSummary,
+      lastProgressSummary: pulse.lastProgressSummary || baseRun.lastProgressSummary,
+      heartbeatAt: pulse.heartbeatAt || baseRun.heartbeatAt,
+      channelState: pulse.channelState || baseRun.channelState,
+      channelAlive: pulse.heartbeatAt ? pulse.channelAlive : baseRun.channelAlive,
+      executorAlive: pulse.heartbeatAt ? pulse.executorAlive : baseRun.executorAlive,
+      stalled: pulse.stalled ?? baseRun.stalled,
+    };
+  }, [baseRun, pulse]);
   const steps = [...(resource.data?.steps ?? [])].sort((a, b) => a.stepNo - b.stepNo);
   const live = !!run && LIVE_RUNS.includes(run.status);
+  const stepSummary = run
+    ? live
+      ? (run.currentStepSummary || run.lastProgressSummary)
+      : (run.lastProgressSummary && !["等待模型响应", "排队中"].includes(run.lastProgressSummary.trim()) ? run.lastProgressSummary : "")
+    : "";
+  const finalText = run?.finalText?.trim() || "";
+  const duplicateError = !!run?.lastError && finalText === run.lastError.trim();
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const displayed = Math.min(page, Math.max(0, Math.ceil(steps.length / 14) - 1));
   // 默认页签只定一次：已完成看最终结果，其余（运行中/已取消/失败等）看步骤明细；用户手动切换后不再干预。
   useEffect(() => {
     if (run && tab === undefined) setTab(run.status === "done" ? "final" : "steps");
   }, [run, tab]);
+  useEffect(() => {
+    if (!active || !live) return;
+    setNowTs(Date.now());
+    const timer = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active, live]);
 
   useEffect(() => {
     if (!active) return;
@@ -86,15 +117,15 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
           <Flexbox gap={12} style={{ minWidth: 0 }}>
             <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap" }}>
               <RunStatusBadge status={run.status} />
-              <Text type="secondary" fontSize={12}>{run.mode}</Text>
+              <Text type="secondary" fontSize={12}>{runModeLabel(run.mode)}</Text>
               {live && <Button htmlType="button" size="small" variant="outline" style={{ marginLeft: "auto" }} onClick={() => setConfirm(true)}>{t("取消运行")}</Button>}
             </Flexbox>
             {run.instruction && <MeshMarkdown text={run.instruction} />}
             <Block variant="outlined" padding={12}>
               <Flexbox gap={2}>
                 <Text fontSize={14}>{t("步骤")} {run.stepNo || 0}/{run.maxSteps || t("不限")} · {runTokenUsage(run)}</Text>
-                <Text type="secondary" fontSize={12}>{t("预算")} {run.budgetTokens ? token(run.budgetTokens) : t("不限")} · {elapsed(run.elapsedMs)}</Text>
-                <ClampedText text={run.currentStepSummary || run.lastProgressSummary} />
+                <Text type="secondary" fontSize={12}>{t("预算")} {run.budgetTokens ? token(run.budgetTokens) : t("不限")} · {elapsed(liveElapsed(run, nowTs))}</Text>
+                {stepSummary && <ClampedText text={stepSummary} />}
                 {live && <Text type="secondary" fontSize={12}>{runHeartbeat(run)} · {t("上次进展")} {timestampFull(run.lastProgressAt || run.created)} {run.stalled ? t("· 疑似停滞") : ""}</Text>}
                 {run.pendingApproval && <ClampedText text={`${t("待审批")} ${run.pendingApproval.summary}`} />}
                 {run.pendingXcopy && <Text fontSize={12} style={{ wordBreak: "break-word" }}>{t("跨机复制")} {run.pendingXcopy.done}/{run.pendingXcopy.total} · {run.pendingXcopy.srcAbs}</Text>}
@@ -131,7 +162,7 @@ export function RunDetail({ id, subscribe, onClose, onChange }: { id: string; su
                 { key: "final", label: t("最终结果"), children: (
                   <Flexbox gap={8} style={{ minWidth: 0, paddingTop: 4 }}>
                     <Feedback inline error={run.lastError} />
-                    {run.finalText ? (
+                    {finalText && !duplicateError ? (
                       <Block variant="outlined" padding={14} style={{ minWidth: 0 }}>
                         <MeshMarkdown text={run.finalText} />
                       </Block>

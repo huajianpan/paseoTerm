@@ -4,8 +4,9 @@ import type { Peer } from "@/hooks/use-peers";
 import { directoryKey, fsRequest, normalizePath, rootPath, separator, type Directory } from "@/lib/files";
 import i18n from "@/lib/i18n";
 
-export function useDirectories({ send, subscribe }: Mesh) {
+export function useDirectories({ send, subscribe, waitReady }: Mesh) {
   const [cache, setCache] = useState<Record<string, Directory>>({});
+  const [loadingKeys, setLoadingKeys] = useState<Set<string>>(() => new Set());
   const directories = useRef(new Map<string, Directory>());
   const loading = useRef(new Map<string, Promise<Directory>>());
   const scope = useRef<AbortController | undefined>(undefined);
@@ -22,8 +23,14 @@ export function useDirectories({ send, subscribe }: Mesh) {
     const cached = directories.current.get(key);
     if (cached && !force) return cached;
     const signal = scope.current?.signal;
-    const operation = fsRequest<Directory>({ send, subscribe }, peerId, "list", { path }, { signal });
+    const operation = fsRequest<Directory>({ send, subscribe, waitReady }, peerId, "list", { path }, { signal });
     loading.current.set(key, operation);
+    setLoadingKeys((current) => {
+      if (current.has(key)) return current;
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
     try {
       const response = await operation;
       if (!signal?.aborted && loading.current.get(key) === operation) {
@@ -32,18 +39,30 @@ export function useDirectories({ send, subscribe }: Mesh) {
         setCache((previous) => ({ ...previous, [key]: data }));
       }
       return response;
-    } finally { if (loading.current.get(key) === operation) loading.current.delete(key); }
-  }, [send, subscribe]);
+    } finally {
+      if (loading.current.get(key) === operation) {
+        loading.current.delete(key);
+        setLoadingKeys((current) => {
+          if (!current.has(key)) return current;
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      }
+    }
+  }, [send, subscribe, waitReady]);
 
   const home = useCallback(async (peer: Peer) => {
     const signal = scope.current?.signal;
-    const response = await fsRequest<{ path: string }>({ send, subscribe }, peer.serverId, "home", {}, { signal }).catch(() => null);
+    const response = await fsRequest<{ path: string }>({ send, subscribe, waitReady }, peer.serverId, "home", {}, { signal }).catch(() => null);
     const path = response?.path || peer.fsHome || "";
     const sep = separator(peer, path);
     const normalized = normalizePath(path, sep);
     if (!rootPath(normalized, sep)) throw new Error(i18n.t("设备尚未报告可用的主目录"));
     return normalized;
-  }, [send, subscribe]);
+  }, [send, subscribe, waitReady]);
 
-  return { cache, load, home };
+  const isLoading = useCallback((peerId: string, path: string) => !!path && loadingKeys.has(directoryKey(peerId, path)), [loadingKeys]);
+
+  return { cache, load, home, isLoading };
 }

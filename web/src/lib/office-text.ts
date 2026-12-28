@@ -82,8 +82,19 @@ async function openZip(file: File) {
   };
 }
 
+function hasAncestor(node: Element, localName: string, stopAt?: Element) {
+  let parent = node.parentElement;
+  while (parent && parent !== stopAt) {
+    if (parent.localName === localName) return true;
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
 function runs(node: Element) {
-  return Array.from(node.getElementsByTagNameNS("*", "t"), (text) => text.textContent).join("");
+  return Array.from(node.getElementsByTagNameNS("*", "t"), (text) => (
+    hasAncestor(text, "rPh", node) ? "" : text.textContent
+  )).join("");
 }
 
 function columnOf(reference: string | null, fallback: number) {
@@ -117,7 +128,9 @@ async function officeExcerpt(file: File, kind: "docx" | "xlsx", limit: number) {
   if (kind === "docx") {
     const doc = await zip.xml("word/document.xml");
     for (const paragraph of doc.getElementsByTagNameNS("*", "p")) {
+      if (hasAncestor(paragraph, "txbxContent") || hasAncestor(paragraph, "p")) continue;
       const line = Array.from(paragraph.getElementsByTagName("*"), (node) => {
+        if (hasAncestor(node, "Fallback", paragraph)) return "";
         if (node.localName === "t") return node.textContent;
         if (node.localName === "tab") return "\t";
         if (node.localName === "br" || node.localName === "cr") return "\n";

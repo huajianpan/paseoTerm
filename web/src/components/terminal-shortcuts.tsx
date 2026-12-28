@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, Pencil, Play, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import { ActionIcon, Block, Button, ConfigProvider, Flexbox, Input, Segmented, Select, SortableList, Tag, Text, TextArea } from "@lobehub/ui";
@@ -18,11 +18,12 @@ import {
 const actionTarget = { width: 34, minWidth: 34, height: 34, flexShrink: 0 };
 const modifierNames = Object.keys(TERMINAL_SHORTCUT_MODIFIERS) as (keyof TerminalModifiers)[];
 
-function ShortcutManager({ open, shortcuts, onClose, onSave }: {
+function ShortcutManager({ open, shortcuts, onClose, onSave, getContainer }: {
   open: boolean;
   shortcuts: TerminalShortcut[];
   onClose: () => void;
   onSave: (shortcuts: TerminalShortcut[]) => void;
+  getContainer?: () => HTMLElement;
 }) {
   const { t } = useTranslation();
   const formId = useId();
@@ -99,6 +100,7 @@ function ShortcutManager({ open, shortcuts, onClose, onSave }: {
     <Modal
       open={open}
       onCancel={close}
+      getContainer={getContainer?.()}
       title={draft ? (draft.kind === "key" ? keyTitle : commandTitle) : t("管理终端快捷项")}
       width="min(calc(100vw - 2rem), 36rem)"
       className="mesh-term-shortcuts-dialog"
@@ -170,7 +172,7 @@ function ShortcutManager({ open, shortcuts, onClose, onSave }: {
                   onChange={(event) => setDraft({ ...draft, command: event.target.value })}
                 />
               </Field>
-              <Field label={t("发送方式")}>
+              <Field label={t("发送方式")} help={t("多行仅插入及制表符需要终端支持括号粘贴。")}>
                 <Segmented
                   block
                   value={draft.enter ? "enter" : "insert"}
@@ -178,7 +180,6 @@ function ShortcutManager({ open, shortcuts, onClose, onSave }: {
                   onChange={(mode) => setDraft({ ...draft, enter: mode === "enter" })}
                 />
               </Field>
-              <Text type="secondary" fontSize={12}>{t("多行仅插入及制表符需要终端支持括号粘贴。")}</Text>
             </Flexbox>
           )}
         </form>
@@ -236,15 +237,17 @@ function ShortcutManager({ open, shortcuts, onClose, onSave }: {
   );
 }
 
-export function TerminalShortcuts({ onActivate, manageOpen, onManageOpenChange, hidden = false }: {
+export function TerminalShortcuts({ onActivate, manageOpen, onManageOpenChange, hidden = false, getContainer }: {
   onActivate: (shortcut: TerminalShortcut) => UiMessage | undefined;
   manageOpen: boolean;
   onManageOpenChange: (open: boolean) => void;
   hidden?: boolean;
+  getContainer?: () => HTMLElement;
 }) {
   const { t } = useTranslation();
   const [shortcuts, setShortcuts] = useState(loadTerminalShortcuts);
   const [notice, setNotice] = useState<UiMessage>();
+  const locallyEditedRef = useRef(false);
 
   useEffect(() => {
     function sync(event: StorageEvent) {
@@ -259,7 +262,7 @@ export function TerminalShortcuts({ onActivate, manageOpen, onManageOpenChange, 
   useEffect(() => {
     let cancelled = false;
     api<{ shortcuts: unknown }>("/api/terminal-shortcuts").then(({ shortcuts: saved }) => {
-      if (cancelled) return;
+      if (cancelled || locallyEditedRef.current) return;
       const parsed = parseTerminalShortcuts(saved);
       if (parsed) {
         setShortcuts(parsed);
@@ -275,8 +278,10 @@ export function TerminalShortcuts({ onActivate, manageOpen, onManageOpenChange, 
     <ShortcutManager
       open={manageOpen}
       shortcuts={shortcuts}
+      getContainer={getContainer}
       onClose={() => onManageOpenChange(false)}
       onSave={(next) => {
+        locallyEditedRef.current = true;
         saveTerminalShortcuts(next);
         setShortcuts(next);
         void api("/api/terminal-shortcuts", "PUT", { shortcuts: next })

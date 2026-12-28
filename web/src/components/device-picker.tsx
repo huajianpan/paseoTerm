@@ -33,6 +33,8 @@ export function DevicePicker({ peers, value, onChange, label, placeholder }: {
   const [dialog, setDialog] = useState(false);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
+  const openDialog = () => { setSearch(""); setPage(0); setDialog(true); };
+  const closeDialog = () => { setDialog(false); setSearch(""); setPage(0); };
   const caption = (peer: Peer) => `${peer.name} · @${peer.atName} · ${peer.online ? t("在线") : t("离线")}`;
   if (peers.length <= 40) return <Choice label={labelText} value={value} onChange={onChange} placeholder={placeholderText} disabled={!peers.length}
     options={peers.map((peer) => ({ value: peer.serverId, label: <PeerLabel peer={peer} /> }))} />;
@@ -41,16 +43,24 @@ export function DevicePicker({ peers, value, onChange, label, placeholder }: {
   const displayed = Math.min(page, Math.max(0, Math.ceil(filtered.length / 15) - 1));
   return (
     <>
-      <Button htmlType="button" variant="outline" aria-label={labelText} style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => setDialog(true)}>{selected ? <PeerLabel peer={selected} /> : placeholderText}</Button>
-      <Modal open={dialog} onCancel={() => setDialog(false)} title={placeholderText} footer={null}>
+      <Button htmlType="button" variant="outline" aria-label={labelText} style={{ width: "100%", justifyContent: "flex-start" }} onClick={openDialog}>{selected ? <PeerLabel peer={selected} /> : placeholderText}</Button>
+      <Modal open={dialog} onCancel={closeDialog} title={placeholderText} footer={null}>
         <Flexbox gap={12}>
-          <Text type="secondary" fontSize={14}>{t("按设备名称或 @名筛选。")}</Text>
-          <Input aria-label={t("筛选设备")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
-          <Flexbox gap={4}>
-            {filtered.slice(displayed * 15, (displayed + 1) * 15).map((peer) => (
-              <Button key={peer.serverId} htmlType="button" variant={peer.serverId === value ? "secondary" : "ghost"} style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { onChange(peer.serverId); setDialog(false); }}><PeerLabel peer={peer} /></Button>
-            ))}
-          </Flexbox>
+          <Input
+            aria-label={t("筛选设备")}
+            placeholder={t("按设备名称或 @名筛选。")}
+            value={search}
+            onChange={(event) => { setSearch(event.target.value); setPage(0); }}
+          />
+          {filtered.length ? (
+            <Flexbox gap={4}>
+              {filtered.slice(displayed * 15, (displayed + 1) * 15).map((peer) => (
+                <Button key={peer.serverId} htmlType="button" variant={peer.serverId === value ? "secondary" : "ghost"} style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { onChange(peer.serverId); closeDialog(); }}><PeerLabel peer={peer} /></Button>
+              ))}
+            </Flexbox>
+          ) : (
+            <Text type="secondary" fontSize={13}>{t("没有匹配的设备")}</Text>
+          )}
           <Pager page={displayed} count={filtered.length} size={15} onPage={setPage} />
         </Flexbox>
       </Modal>

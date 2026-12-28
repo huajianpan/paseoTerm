@@ -11,7 +11,7 @@
 
 ### 1.1 配对：链接里装的不是密码
 
-每台 Paseo 机器接入靠**配对链接**，链接里只有三样东西：
+每台 Paseo 机器接入靠**配对链接**，链接里只有三样东西（后续新增的 Kettu 通道同样以配对链接接入，并同样经 Noise IK 握手、中继只转发密文）：
 
 | 链接内容 | 作用 |
 |---|---|
@@ -38,7 +38,7 @@ flowchart LR
 - Relay 在中间只转发密文，看不到内容。
 - **serverId 是身份证，@名字只是外套**：所有消息、任务、终端、文件操作在内部流转时带的都是 serverId，名字只在两个地方出现——界面上给你看、以及解析你输入时用。@1 那台机器原来叫 ramosanny339、重配对后 serverId 都换了，在系统眼里那是“新的一台”，名字反而随便改。
 - 网页和 API 那一侧的门是 **MESH_TOKEN**（请求头 `x-mesh-token`）。
-- @vps44 这种 SSH 机器不走配对，靠专用密钥 `mesh_ed25519` + 主机指纹，是另一条并行的认证路。
+- @vps44 这种 SSH 机器不走配对，靠专用密钥 `mesh_ed25519` + 主机指纹，是另一条并行的认证路。Kettu 机器走配对链接 + X25519 设备钥匙的 Noise IK 握手，经 Kettu 中继或直连，是第三种并行认证路径。
 
 ---
 
@@ -97,7 +97,7 @@ flowchart TD
     AP -->|ask 模式| CARD[整单一张审批卡<br/>源、大小、每个目标都列清]
     AP -->|bypass 模式| GO[直跑]
     CARD -->|你批准| GO
-    GO --> T[传输：按机器类型分通道<br/>Paseo 机器走 daemon 文件协议（relay 只过密文）<br/>SSH 机器走 SSH 连接]
+    GO --> T[传输：按机器类型分通道<br/>Paseo 机器走 daemon 文件协议（relay 只过密文）<br/>Kettu 机器走 Kettu 文件协议（中继/直连只过密文）<br/>SSH 机器走 SSH 连接]
     T --> S[单独 bulk 连接 + 字节级背压<br/>边读边写慢慢喂<br/>传大文件不饿死其它终端/exec]
     S --> V[两边各算 sha256 对拍<br/>一致才报成功]
     V --> R[结果逐腿回群<br/>哪台成了、哪台失败分开报<br/>离线那条腿秒失败，不拖垮整单]
@@ -116,6 +116,6 @@ flowchart TD
 
 ## 四、一句话总结
 
-- **认证**：配对链接（serverId + daemon 公钥 + relay 地址）→ Noise_NK 握手验明正身 → relay 只转发密文；serverId 是身份证，@名字只是外套。
+- **认证**：Paseo/Kettu 配对链接 → Noise IK 握手验明正身 → relay 只转发密文；serverId 是身份证，@名字只是外套。SSH 走独立密钥与主机指纹。
 - **MCP**：协议不管认证（Key 在 env 里由 server 代持）、工具靠握手时自报、通信走 stdio 的 JSON-RPC；paseoTerm 云端 Agent 用的是同一思想、不同实现，且外部 MCP 注入仍是待办。
 - **跨机文件**：@名字解析成 serverId → `copy_to_peer` → 审批卡 → 分通道 bulk 传输（背压防饿死）→ 两边 sha256 对拍 → 逐腿回群。

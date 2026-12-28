@@ -1,14 +1,14 @@
 import { ConfirmAction } from "@/components/form-tools";
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Activity, ArrowUpRight, Check, Folder, History, KeyRound, Languages, MessageSquare, MonitorSmartphone, Moon, Plug,
+  Activity, Check, Folder, History, Languages, LogOut, MessageSquare, MonitorSmartphone, Moon, Plug,
   Settings, SquareTerminal, Sun, Terminal,
 } from "lucide-react";
-import { Link, Navigate, Route, Routes, matchPath, useLocation, type Location } from "react-router-dom";
+import { Link, Navigate, Route, Routes, matchPath, useLocation, useNavigate, type Location } from "react-router-dom";
 import { useCompactScreen } from "@/hooks/use-compact";
 import {
-  ActionIcon, Alert, Block, Button, ContextMenuHost, DropdownMenu, Flexbox, ModalHost, Tag, Text, ToastHost, closeContextMenu, setLobeTheme,
+  ActionIcon, Alert, Block, Button, ContextMenuHost, DropdownMenu, Flexbox, ModalHost, Tag, Text, closeContextMenu, setLobeTheme,
 } from "@lobehub/ui";
 import { AuthLayout, ConsoleBrand, ConsoleNav, ConsoleShell, useConsoleShell } from "@lobehub/ui/dashboard";
 import { PeerPanel, SessionForm } from "@/components/peer-panel";
@@ -49,16 +49,50 @@ type KeptPageProps = {
   inputs: PageInputs;
 };
 
+function PageErrorFallback({ error, onReset }: { error: Error; onReset: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="mesh-page-pad">
+      <Block variant="outlined" padding={24}>
+        <Flexbox gap={12}>
+          <Text as="h2" fontSize={18} strong style={{ margin: 0 }}>{t("页面加载出错")}</Text>
+          <Text type="secondary" fontSize={13}>{errorMessage(error)}</Text>
+          <div>
+            <Button htmlType="button" variant="primary" onClick={onReset}>{t("重新加载页面")}</Button>
+          </div>
+        </Flexbox>
+      </Block>
+    </div>
+  );
+}
+
+class PageErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return <PageErrorFallback error={this.state.error} onReset={() => this.setState({ error: null })} />;
+    }
+    return this.props.children;
+  }
+}
+
 const KeptPage = memo(function KeptPage({ path, component: Page, location, active, inputs }: KeptPageProps) {
   const { t } = useTranslation();
   return (
     <PageActiveContext.Provider value={active}>
       <div className="mesh-kept-page" data-page={path} hidden={!active}>
-        <Suspense fallback={<div className="mesh-page-pad"><Text type="secondary" role="status">{t("正在打开页面…")}</Text></div>}>
-          <Routes location={location}>
-            <Route path={path} element={<Page {...inputs} />} />
-          </Routes>
-        </Suspense>
+        <PageErrorBoundary>
+          <Suspense fallback={<div className="mesh-page-pad"><Text type="secondary" role="status">{t("正在打开页面…")}</Text></div>}>
+            <Routes location={location}>
+              <Route path={path} element={<Page {...inputs} />} />
+            </Routes>
+          </Suspense>
+        </PageErrorBoundary>
       </div>
     </PageActiveContext.Provider>
   );
@@ -77,7 +111,7 @@ function LangToggle() {
         key: lang.value,
         label: lang.label,
         icon: lang.value === current ? <Check size={14} /> : <span style={{ width: 14 }} />,
-        onClick: () => setLang(lang.value),
+        onClick: () => { void setLang(lang.value); },
       }))}
     >
       <Button variant="ghost" size="small" icon={<Languages size={15} />} title={t("切换语言")} aria-label={t("切换语言")}
@@ -97,6 +131,8 @@ function ThemeToggle() {
     const nextDark = !dark;
     setLobeTheme({ appearance: nextDark ? "dark" : "light" });
     document.documentElement.classList.toggle("dark", nextDark);
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.setAttribute("content", nextDark ? "#09090b" : "#ffffff");
     setDark(nextDark);
     try {
       localStorage.setItem("paseoterm-v2-theme", nextDark ? "dark" : "light");
@@ -108,12 +144,13 @@ function ThemeToggle() {
 
 function UnknownPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   return (
     <div className="mesh-page-pad">
       <Block variant="outlined" padding={24}>
         <Flexbox gap={12}>
           <Text as="h1" fontSize={20} strong style={{ margin: 0 }}>{t("页面不存在")}</Text>
-          <div><Button variant="outline"><Link to="/chat">{t("返回聊天")}</Link></Button></div>
+          <div><Button htmlType="button" variant="outline" onClick={() => navigate("/chat")}>{t("返回聊天")}</Button></div>
         </Flexbox>
       </Block>
     </div>
@@ -125,12 +162,12 @@ function SidebarFooter({ switching, onSwitch }: { switching: boolean; onSwitch: 
   const { collapsed } = useConsoleShell();
   if (collapsed) return (
     <Flexbox gap={6} align="center">
-      <ActionIcon icon={KeyRound} title={t("退出登录")} aria-label={t("退出登录")} loading={switching} onClick={onSwitch} />
+      <ActionIcon icon={LogOut} title={t("退出登录")} aria-label={t("退出登录")} loading={switching} onClick={onSwitch} />
     </Flexbox>
   );
   return (
     <Flexbox gap={4}>
-      <Button variant="ghost" block icon={<KeyRound size={16} />} loading={switching} onClick={onSwitch}>
+      <Button htmlType="button" variant="ghost" block icon={<LogOut size={16} />} loading={switching} onClick={onSwitch}>
         {t("退出登录")}
       </Button>
     </Flexbox>
@@ -163,14 +200,27 @@ export function App() {
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const dommapRedirected = useRef(false);
+  const initialDommap = useRef<{ host: string; next: string } | null | undefined>(undefined);
+  if (initialDommap.current === undefined) {
+    const params = new URLSearchParams(window.location.search);
+    const host = params.get("dommap_host");
+    initialDommap.current = host ? { host, next: params.get("dommap_next") || "/" } : null;
+  }
+
   useEffect(() => closeContextMenu(), [pathname]);
+  useEffect(() => {
+    if (state.status === "ready" || state.status === "unauthorized") setSessionError("");
+  }, [state.status]);
   useEffect(() => {
     if (state.status !== "ready" || dommapRedirected.current) return;
     const params = new URLSearchParams(window.location.search);
-    const host = params.get("dommap_host");
-    if (!host) return;
+    const liveHost = params.get("dommap_host");
+    const target = liveHost
+      ? { host: liveHost, next: params.get("dommap_next") || "/" }
+      : initialDommap.current;
+    if (!target) return;
     dommapRedirected.current = true;
-    const ticket = new URLSearchParams({ host, next: params.get("dommap_next") || "/" });
+    const ticket = new URLSearchParams({ host: target.host, next: target.next });
     window.location.assign(`/api/dommap/ticket?${ticket}`);
   }, [state.status]);
   const connection = { idle: t("未连接"), connecting: t("连接中"), connected: t("已连接"), reconnecting: t("断线重连中") }[mesh.status];
@@ -181,8 +231,12 @@ export function App() {
     try {
       await request("/api/session", { method: "DELETE" });
       window.dispatchEvent(new Event(SESSION_EXPIRED));
-    } catch (failure) { setSessionError(errorMessage(failure)); }
-    finally { setSwitching(false); }
+    } catch (failure) {
+      setSessionError(errorMessage(failure));
+      throw failure;
+    } finally {
+      setSwitching(false);
+    }
   }
 
   const brand = (
@@ -220,8 +274,8 @@ export function App() {
   const tools = (
     <Flexbox horizontal align="center" gap={8}>
       <Tag color={mesh.status === "connected" ? "green" : "default"} role="status">{connection}</Tag>
-      {state.status === "ready" && (
-        <ActionIcon icon={KeyRound} title={t("退出登录")} aria-label={t("退出登录")} loading={switching} onClick={() => setConfirmLogout(true)} />
+      {compact && state.status === "ready" && (
+        <ActionIcon icon={LogOut} title={t("退出登录")} aria-label={t("退出登录")} loading={switching} onClick={() => setConfirmLogout(true)} />
       )}
       <LangToggle />
       <ThemeToggle />
@@ -256,7 +310,7 @@ export function App() {
       <ConsoleShell brand={brand} tools={tools} navigation={navigation}>
         <Flexbox gap={12} padding={24}>
           <Feedback inline error={state.message} />
-          <div><Button type="primary" onClick={peers.refresh}>{t("重试")}</Button></div>
+          <div><Button htmlType="button" variant="primary" onClick={peers.refresh}>{t("重试")}</Button></div>
         </Flexbox>
       </ConsoleShell>
     );
@@ -272,14 +326,14 @@ export function App() {
       >
         <div style={{ width: "100%", minWidth: 0, padding: 0, boxSizing: "border-box", ...(fillMain ? { height: "100%", display: "flex", flexDirection: "column" as const } : {}) }}>
           <Flexbox gap={activePage?.path === "chat" && compact ? 6 : 12} style={fillMain ? { flex: 1, minHeight: 0 } : undefined}>
-            <Feedback inline error={sessionError} />
+            <Feedback inline error={sessionError} onClose={() => setSessionError("")} />
             {pages.map(({ path, component }) => {
               const saved = pageLocations[path];
               return saved && <KeptPage key={path} path={path} component={component} location={saved} active={activePage?.path === path} inputs={pageInputs} />;
             })}
-            {!activePage && (
+            {state.status === "ready" && !activePage && (
               <Routes>
-                <Route index element={<Navigate to="/chat" replace />} />
+                <Route index element={<Navigate to={location.search ? `/chat${location.search}` : "/chat"} replace />} />
                 <Route path="*" element={<UnknownPage />} />
               </Routes>
             )}
@@ -296,7 +350,6 @@ export function App() {
       {confirmLogout && <ConfirmAction title={t("退出登录")} danger={false} label={t("退出登录")}
         description={t("确定要退出登录吗？退出后需要重新输入令牌。")}
         onClose={() => setConfirmLogout(false)} action={async () => { await switchToken(); }} />}
-      <ToastHost />
       <ContextMenuHost />
     </>
   );

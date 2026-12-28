@@ -42,6 +42,8 @@ export function D1KeepPanel({ active }: { active: boolean }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [cleanup, setCleanup] = useState(false);
   const fields = resource.data?.d1KeepFields ?? [];
+  const retentionFields = fields.filter(({ key }) => !key.endsWith("Rows"));
+  const quotaFields = fields.filter(({ key }) => key.endsWith("Rows"));
 
   useEffect(() => {
     const data = resource.data;
@@ -62,6 +64,14 @@ export function D1KeepPanel({ active }: { active: boolean }) {
       }
       updates[key] = value;
     }
+    if (updates.d1ReadWarnRows > 0 && updates.d1ReadCriticalRows > 0 && updates.d1ReadWarnRows > updates.d1ReadCriticalRows) {
+      action.setError(t("D1 读行提醒阈值不能高于严重告警阈值"));
+      return;
+    }
+    if (updates.d1WriteWarnRows > 0 && updates.d1WriteCriticalRows > 0 && updates.d1WriteWarnRows > updates.d1WriteCriticalRows) {
+      action.setError(t("D1 写行提醒阈值不能高于严重告警阈值"));
+      return;
+    }
     void action.perform(async () => {
       const { settings } = await api<Pick<SettingsResponse, "settings">>("/api/llm/settings", "PUT", updates);
       if (resource.data) resource.setData({ ...resource.data, settings });
@@ -72,7 +82,10 @@ export function D1KeepPanel({ active }: { active: boolean }) {
   return (
     <Block variant="outlined" padding={16}>
       <Flexbox gap={12}>
-        <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("D1 保留与用量")}</Text>
+        <Flexbox horizontal align="center" gap={6}>
+          <Text as="h3" fontSize={14} strong style={{ margin: 0 }}>{t("D1 保留与用量")}</Text>
+          <HelpTip label={t("D1 保留与用量")} help={t("保留期在下次每小时清理时采用。正式 Cron 日志保留期可在定时任务设置调整。")} />
+        </Flexbox>
         <div aria-live="polite">
           {usage.data?.source && usage.data.source !== "unavailable" ? (
             <Flexbox gap={6}>
@@ -92,24 +105,42 @@ export function D1KeepPanel({ active }: { active: boolean }) {
             </Flexbox>
           )}
         </Flexbox>
-        <Text type="secondary" fontSize={13}>{t("保留期在下次每小时清理时采用。正式 Cron 日志保留期可在定时任务设置调整。")}</Text>
         <form onSubmit={save}>
-          <Flexbox gap={12}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 12 }}>
-              {fields.map(({ key, label, help, max }) => (
-                <Field key={key} label={t(label)} help={t(help)} htmlFor={`${formId}-${key}`}>
-                  <Input id={`${formId}-${key}`} type="number" min={0} max={max} step="1" required
-                    value={values[key] ?? ""} onChange={(event) => setValues({ ...values, [key]: event.target.value })}
-                    disabled={action.busy || resource.loading} />
-                </Field>
-              ))}
-            </div>
+          <Flexbox gap={16}>
+            {!!retentionFields.length && (
+              <Flexbox gap={10}>
+                <Text as="h4" fontSize={13} strong style={{ margin: 0 }}>{t("数据保留策略")}</Text>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 12 }}>
+                  {retentionFields.map(({ key, label, help, max }) => (
+                    <Field key={key} label={t(label)} help={t(help)} htmlFor={`${formId}-${key}`}>
+                      <Input id={`${formId}-${key}`} type="number" min={0} max={max} step="1" required
+                        value={values[key] ?? ""} onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+                        disabled={action.busy || resource.loading} />
+                    </Field>
+                  ))}
+                </div>
+              </Flexbox>
+            )}
+            {!!quotaFields.length && (
+              <Flexbox gap={10} style={{ borderTop: "1px solid var(--lobe-color-border)", paddingTop: 12 }}>
+                <Text as="h4" fontSize={13} strong style={{ margin: 0 }}>{t("每日用量告警阈值")}</Text>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 12 }}>
+                  {quotaFields.map(({ key, label, help, max }) => (
+                    <Field key={key} label={t(label)} help={t(help)} htmlFor={`${formId}-${key}`}>
+                      <Input id={`${formId}-${key}`} type="number" min={0} max={max} step="1" required
+                        value={values[key] ?? ""} onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+                        disabled={action.busy || resource.loading} />
+                    </Field>
+                  ))}
+                </div>
+              </Flexbox>
+            )}
             <Feedback inline error={resource.error || undefined} />
             <Feedback error={action.error || undefined} message={action.message} />
             <div><Button htmlType="submit" variant="primary" loading={action.busy} disabled={resource.loading || action.busy || !fields.length}>{t("保存 D1 设置")}</Button></div>
           </Flexbox>
         </form>
-        {active && cleanup && <D1CleanupDialog onClose={() => setCleanup(false)} onChanged={refreshUsage} />}
+        {cleanup && <D1CleanupDialog onClose={() => setCleanup(false)} onChanged={refreshUsage} />}
       </Flexbox>
     </Block>
   );

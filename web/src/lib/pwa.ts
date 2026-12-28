@@ -1,4 +1,4 @@
-import i18n from "@/lib/i18n";
+import i18n, { i18nReady } from "@/lib/i18n";
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -53,9 +53,23 @@ export async function installPwa() {
   notify();
 }
 
+export type PwaVersionKey = "此浏览器不支持" | "未注册" | "版本不可用";
+
+const PWA_VERSION_KEYS = new Set<string>(["此浏览器不支持", "未注册", "版本不可用"]);
+
+export function formatPwaVersion(value: string): string {
+  return PWA_VERSION_KEYS.has(value) ? i18n.t(value) : value;
+}
+
 export async function pwaVersion() {
+  await i18nReady;
   if (!("serviceWorker" in navigator)) return i18n.t("此浏览器不支持");
-  const active = (await navigator.serviceWorker.getRegistration("/"))?.active;
+  let active: ServiceWorker | null | undefined;
+  try {
+    active = (await navigator.serviceWorker.getRegistration("/"))?.active;
+  } catch {
+    return i18n.t("版本不可用");
+  }
   if (!active) return i18n.t("未注册");
   return new Promise<string>((resolve) => {
     const channel = new MessageChannel();

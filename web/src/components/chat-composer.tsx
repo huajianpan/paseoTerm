@@ -13,19 +13,25 @@ import { api, errorMessage } from "@/lib/api";
 import { COMMANDS, mentionScope, RUN_STRIP_MAX_RUNS, slashCompletions, type Attachment, type Completion, type MessageReference, type RunStripPreferences } from "@/lib/chat";
 import { emptyChatDraft, readChatDraft, writeChatDraft, type ChatDraft } from "@/lib/chat-local";
 import {
-  attachmentKind, CHAT_ATTACHMENT_BYTES, CHAT_ATTACHMENT_COUNT, compressImage, DEFAULT_IMAGE_COMPRESSION,
-  EXTRACTED_TEXT_CHARS, EXTRACTED_TEXT_TOTAL, extractText, INLINE_IMAGE_TOTAL, type AttachmentKind,
-  type ChatAttachment, type TerminalReference,
+  attachmentKind, CHAT_ATTACHMENT_BYTES, CHAT_ATTACHMENT_COUNT, compressImage,
+  EXTRACTED_TEXT_CHARS, EXTRACTED_TEXT_TOTAL, extractText, INLINE_IMAGE_TOTAL,
+  readImageCompression, saveImageCompression, type AttachmentKind,
+  type ChatAttachment, type ImageCompression, type TerminalReference,
 } from "@/lib/chat-attachments";
 import { uploadFile } from "@/lib/file-transfer";
-import { ConfirmAction } from "@/components/form-tools";
+import { ConfirmAction, HelpTip } from "@/components/form-tools";
 import { PeerOnlineDot } from "@/components/peer-online-dot";
+import i18n from "@/lib/i18n";
 import { uiMessage, type UiMessage } from "@/lib/message";
 
 type Staged = { id: string; file: File; kind: AttachmentKind; preview?: string; progress?: number; retry?: string[]; delivery?: Attachment; note?: string };
 type TerminalSessionOption = { sessionId: string; peerId: string; device: string; cwd: string; status: "live" | "parked" | "ended"; createdAt: number; mark?: number };
 type Query = { start: number; end: number; word: string; slash: boolean };
-export type ChatComposerHandle = { quote: (message: MessageReference) => void };
+export type ChatComposerHandle = {
+  quote: (message: MessageReference) => void;
+  refill: (text: string) => void;
+  hasStagedFiles: () => boolean;
+};
 
 function expandDraft({ text, snippets }: ChatDraft) {
   return [text, ...snippets.map((snippet) => {
@@ -45,9 +51,11 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
   const [draft, setDraft] = useState(() => readChatDraft(conversationId, isQueued));
   const { text, snippets, quote, terminals = [] } = draft;
   const expanded = expandDraft(draft);
-  const allowed = deviceScope == null ? null : new Set(deviceScope);
+  const scopeLoaded = deviceScope !== undefined;
+  const allowed = Array.isArray(deviceScope) ? new Set(deviceScope) : null;
   const visiblePeers = allowed === null ? peers : peers.filter((peer) => allowed.has(peer.serverId));
-  const scope = mentionScope(expanded.slice(0, 4000), peers, deviceScope);
+  const scope = mentionScope(expanded.slice(0, 4000), peers, deviceScope ?? null);
+  const mentionKey = scope.targets.map((peer) => peer.serverId).sort().join(",");
   const previewTargets = scope.targets.slice(0, 5);
   const location = useLocation();
   const navigate = useNavigate();
@@ -61,7 +69,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
   const [notice, setNotice] = useState<UiMessage>("");
   const [busy, setBusy] = useState(false);
   const [transferring, setTransferring] = useState(false);
-  const [compression, setCompression] = useState(DEFAULT_IMAGE_COMPRESSION);
+  const [compression, setCompression] = useState<ImageCompression>(readImageCompression);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scopeDraft, setScopeDraft] = useState<string[] | null>();
   const [scopeSaving, setScopeSaving] = useState(false);
@@ -75,19 +83,31 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
   const picker = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
   const upload = useRef<AbortController | undefined>(undefined);
+  const terminalAbort = useRef<AbortController | undefined>(undefined);
+  const terminalSeq = useRef(0);
   const images = useRef(new Set<string>());
-  const lastSlashLoad = useRef(0);
+  const lastSlashLoad = useRef<{ at: number; lang: string }>({ at: 0, lang: "" });
+  const slashLoading = useRef(false);
   const composing = useRef(false);
+  const compositionEndAt = useRef(0);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inserted = useRef<string | undefined>(undefined);
   const activeConversation = useRef(conversationId);
   const draftRef = useRef(draft);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const prevMentionKey = useRef(mentionKey);
   const submission = useRef(0);
   const scopeSelection = scopeDraft === undefined ? deviceScope ?? null : scopeDraft;
   const scopeGroups = [...new Set(peers.flatMap((peer) => peer.groups ?? []))].sort();
   const scopeChanged = scopeDraft !== undefined && (scopeSelection === null || deviceScope == null
     ? scopeSelection !== deviceScope
     : scopeSelection.length !== deviceScope.length || scopeSelection.some((id) => !allowed?.has(id)));
+
+  function updateCompression(next: ImageCompression) {
+    setCompression(next);
+    saveImageCompression(next);
+  }
 
   async function resetContext(clientId = `cm-${crypto.randomUUID()}`) {
     await api("/api/messages/reset", "POST", { clientId, conversationId });
@@ -121,14 +141,6 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     }
   }
 
-  useEffect(() => {
-    const onRefill = (event: Event) => {
-      const detail = (event as CustomEvent<{ text: string }>).detail;
-      if (detail?.text) updateDraft({ text: detail.text });
-    };
-    window.addEventListener("mesh-composer-refill", onRefill);
-    return () => window.removeEventListener("mesh-composer-refill", onRefill);
-  });
   function updateDraft(patch: Partial<ChatDraft>) {
     const next = { ...draftRef.current, ...patch };
     draftRef.current = next;
@@ -148,7 +160,29 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
       updateDraft({ quote: message });
       input.current?.focus();
     },
+    refill(incoming) {
+      const clean = incoming.trim();
+      if (!clean || sending.current) return;
+      const existing = draftRef.current.text.trim();
+      if (existing) {
+        if (existing !== clean) updateDraft({ text: `${draftRef.current.text}\n\n${clean}` });
+      } else {
+        updateDraft({ text: clean });
+      }
+      requestAnimationFrame(() => input.current?.focus());
+    },
+    hasStagedFiles() {
+      return filesRef.current.length > 0;
+    },
   }));
+
+  useEffect(() => {
+    if (prevMentionKey.current === mentionKey) return;
+    prevMentionKey.current = mentionKey;
+    setFiles((current) => current.some((entry) => entry.retry?.length)
+      ? current.map((entry) => entry.retry?.length ? { ...entry, retry: undefined, note: undefined } : entry)
+      : current);
+  }, [mentionKey]);
 
   useLayoutEffect(() => {
     if (activeConversation.current === conversationId) return;
@@ -156,13 +190,22 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     const next = readChatDraft(conversationId, isQueued);
     draftRef.current = next;
     setDraft(next);
+    prevMentionKey.current = mentionScope(expandDraft(next).slice(0, 4000), peers, deviceScope ?? null)
+      .targets.map((peer) => peer.serverId).sort().join(",");
     setQuery(null);
     setCompletions([]);
     setError("");
     setNotice("");
     upload.current?.abort();
     upload.current = undefined;
-    files.forEach(removePreview);
+    terminalAbort.current?.abort();
+    terminalAbort.current = undefined;
+    terminalSeq.current += 1;
+    setTerminalPickerOpen(false);
+    setTerminalOptions([]);
+    setTerminalListError("");
+    setTerminalLoading(false);
+    filesRef.current.forEach(removePreview);
     setFiles([]);
     submission.current += 1;
     sending.current = false;
@@ -174,6 +217,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     setScopeSaving(false);
     setConfirmScope(false);
     composing.current = false;
+    compositionEndAt.current = 0;
     clearTimeout(blurTimer.current);
   }, [conversationId, isQueued]);
 
@@ -201,6 +245,7 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
       controller.abort();
       submission.current += 1;
       upload.current?.abort();
+      terminalAbort.current?.abort();
       clearTimeout(blurTimer.current);
       for (const url of currentImages) URL.revokeObjectURL(url);
       currentImages.clear();
@@ -219,25 +264,44 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     const word = mention?.[1] ?? (slash ? slash[1] : "");
     setQuery(word ? { start: cursor - word.length, end: cursor, word, slash: !!slash } : null);
     setSelected(0);
-    if (slash && Date.now() - lastSlashLoad.current > 60000) {
-      lastSlashLoad.current = Date.now();
-      void slashCompletions().then(setCompletions);
+    const lang = i18n.language;
+    const stale = Date.now() - lastSlashLoad.current.at > 60000 || lastSlashLoad.current.lang !== lang;
+    if (slash && stale && !slashLoading.current) {
+      slashLoading.current = true;
+      void slashCompletions().then((result) => {
+        if (result.anyOk) setCompletions(result.items);
+        if (result.complete) lastSlashLoad.current = { at: Date.now(), lang: result.lang };
+      }).finally(() => {
+        slashLoading.current = false;
+      });
     }
   }
 
+  const cloudMentionValue = i18n.language.startsWith("zh") ? "@云端" : "@cloud";
   const mentionOptions: Completion[] = [
     ...(visiblePeers.length || allowed === null ? [{ value: "@all", category: t("提及"), description: t(allowed === null ? "全部设备" : "范围内设备") }] : []),
     ...visiblePeers.map((peer) => ({ value: `@${peer.atName}`, category: t("提及"), online: peer.online, peer, description: `${peer.name} · ${peer.online ? t("在线") : t("离线")}` })),
-    { value: "@云端", category: t("提及"), description: t("云端角色") },
+    { value: cloudMentionValue, label: `@${t("云端")}`, category: t("提及"), description: t("云端角色") },
     ...(visiblePeers.length || allowed === null ? [{ value: "@group:", category: t("提及"), description: t("按分组") }] : []),
     ...[...new Set(visiblePeers.flatMap((peer) => peer.groups ?? []))].map((group) => ({ value: `@group:${group}`, category: t("提及"), description: t("分组") })),
   ];
   const options = query ? (query.slash ? [...COMMANDS.map((command) => ({ ...command, category: t(command.category), description: t(command.description) })), ...completions] : mentionOptions)
     .filter((option) => allowed === null || !option.value.startsWith("/mcp__"))
-    .filter((option) => query.slash ? option.value.toLowerCase().includes(query.word.slice(1).toLowerCase()) : option.value.toLowerCase().startsWith(query.word.toLowerCase())).slice(0, 12) : [];
+    .filter((option) => {
+      const needle = query.slash ? query.word.slice(1).toLowerCase() : query.word.toLowerCase();
+      if (query.slash) return option.value.toLowerCase().includes(needle);
+      return option.value.toLowerCase().startsWith(needle) || (option.label?.toLowerCase().startsWith(needle) ?? false);
+    }).slice(0, 12) : [];
+
+  useEffect(() => {
+    if (!options.length) return;
+    const index = selected % options.length;
+    document.getElementById(`chat-completion-${index}`)?.scrollIntoView({ block: "nearest" });
+  }, [selected, options.length]);
 
   function choose(option: Completion) {
     if (!query) return;
+    clearTimeout(blurTimer.current);
     if (option.snippetId) {
       // Snippet picks become removable draft tokens. The slash text is
       // removed now; the snippet body is expanded at the tail on send.
@@ -256,8 +320,13 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     }
     const insertedText = `${option.value}${option.value === "@group:" ? "" : " "}`;
     const cursor = query.start + insertedText.length;
-    updateDraft({ text: text.slice(0, query.start) + insertedText + text.slice(query.end) });
-    setQuery(null);
+    const nextText = text.slice(0, query.start) + insertedText + text.slice(query.end);
+    updateDraft({ text: nextText });
+    if (option.value === "@group:") {
+      compute(nextText, cursor);
+    } else {
+      setQuery(null);
+    }
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(cursor, cursor); });
   }
 
@@ -266,15 +335,30 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
   }
 
   async function loadTerminalOptions() {
+    terminalAbort.current?.abort();
+    const controller = new AbortController();
+    terminalAbort.current = controller;
+    const seq = ++terminalSeq.current;
+    const targetConversation = conversationId;
     setTerminalLoading(true);
     setTerminalListError("");
     try {
-      const result = await api<{ sessions: TerminalSessionOption[] }>(`/api/term-sessions?conversation=${encodeURIComponent(conversationId)}`);
+      const result = await api<{ sessions: TerminalSessionOption[] }>(
+        `/api/term-sessions?conversation=${encodeURIComponent(targetConversation)}`,
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      if (controller.signal.aborted || seq !== terminalSeq.current || activeConversation.current !== targetConversation) return;
       setTerminalOptions(Array.isArray(result.sessions) ? result.sessions : []);
     } catch (failure) {
-      setTerminalListError(errorMessage(failure));
+      if (!controller.signal.aborted && seq === terminalSeq.current && activeConversation.current === targetConversation) {
+        setTerminalListError(errorMessage(failure));
+      }
     } finally {
-      setTerminalLoading(false);
+      if (seq === terminalSeq.current && activeConversation.current === targetConversation) {
+        setTerminalLoading(false);
+      }
     }
   }
 
@@ -330,7 +414,15 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     setQuery(null);
     if (command === "/help") { clearDraft(); onHelp(); return; }
     if (command === "/clear") { setConfirmClear(true); return; }
-    const routing = mentionScope(content.slice(0, 4000), peers, deviceScope);
+    const hasAttachments = files.length > 0;
+    if (content.length > 4000) {
+      setNotice("");
+      setError(hasAttachments
+        ? t("附件消息的正文最多 4000 字符，请缩短正文")
+        : t("消息内容最多 4000 字符，请缩短后再发送"));
+      return;
+    }
+    const routing = mentionScope(content, peers, deviceScope ?? null);
     if (routing.blocked) {
       setNotice("");
       setError(t("找不到所提及的设备。请使用当前会话范围内的设备名。"));
@@ -344,7 +436,6 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
     const isCurrentSubmission = () => submission.current === submissionId && activeConversation.current === conversationId;
     const clientId = `cm-${crypto.randomUUID()}`;
     const nextFiles = files.map((entry) => ({ ...entry }));
-    const hasAttachments = nextFiles.length > 0;
     try {
       if (command === "/reset") {
         await resetContext(clientId);
@@ -354,7 +445,6 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
       const manifest: ChatAttachment[] = [];
       const truncated: string[] = [];
       if (hasAttachments) {
-          if (content.length > 4000) throw new Error(t("附件消息的正文最多 4000 字符，请缩短正文"));
           const transferFiles = nextFiles.filter((entry) => entry.kind === "transfer");
           const inlineFiles = nextFiles.filter((entry) => entry.kind !== "transfer");
           if (inlineFiles.length && /(^|\s)\/exec(?=\s|$)/.test(content)) throw new Error(t("图片与提取文本请通过普通聊天发送，/exec 仅接收命令。"));
@@ -425,9 +515,27 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
       }
       enqueue({ sender: "user", text: content, clientId, conversationId, mesh_attach,
         quoteId: pending.quote?.id, literal: !command && ["/clear", "/reset"].includes(content) ? true : undefined }, pending.quote);
-      clearDraft(clientId);
+      const remainingFiles = nextFiles.filter((entry) => entry.retry?.length).map((entry) => ({ ...entry, delivery: undefined }));
+      if (remainingFiles.length) {
+        const failedPeerIds = [...new Set(remainingFiles.flatMap((entry) => entry.retry ?? []))];
+        const failedMentions = failedPeerIds
+          .map((id) => {
+            const peer = peers.find((item) => item.serverId === id);
+            return peer ? `@${peer.atName}` : "";
+          })
+          .filter(Boolean)
+          .join(" ");
+        const retryDraft: ChatDraft = { text: failedMentions ? `${failedMentions} ` : pending.text, snippets: [] };
+        writeChatDraft(conversationId, retryDraft);
+        draftRef.current = retryDraft;
+        setDraft(retryDraft);
+        prevMentionKey.current = mentionScope(retryDraft.text, peers, deviceScope ?? null)
+          .targets.map((peer) => peer.serverId).sort().join(",");
+      } else {
+        clearDraft(clientId);
+      }
       nextFiles.filter((entry) => !entry.retry?.length).forEach(removePreview);
-      setFiles(nextFiles.filter((entry) => entry.retry?.length).map((entry) => ({ ...entry, delivery: undefined })));
+      setFiles(remainingFiles);
       if (truncated.length) setNotice(uiMessage("附件文本已截断：{{names}}", { names: truncated.join(", ") }));
       onQueued();
     } catch (failure) {
@@ -447,7 +555,8 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
   }
 
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing || composing.current) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current
+      || (event.key === "Enter" && Date.now() - compositionEndAt.current < 50)) return;
     if (options.length) {
       if (event.key === "Escape") { setQuery(null); return; }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -506,10 +615,10 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => choose(option)}
                 >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{option.value}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{option.label ?? option.value}</span>
                   <Tag>{option.category}</Tag>
                   {option.online !== undefined && <PeerOnlineDot peer={option.peer} online={option.online} />}
-                  <Text type="secondary" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45, minWidth: 0, flex: 1, textAlign: "start", color: option.online === undefined ? undefined : option.online ? "var(--lobe-color-success)" : "var(--lobe-color-error)" }}>{option.description}{option.usage && option.usage !== option.value ? ` · ${option.usage}` : ""}</Text>
+                  <Text type="secondary" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45, minWidth: 0, flex: 1, textAlign: "start", color: option.online === undefined ? undefined : option.online ? "var(--lobe-color-success)" : "var(--lobe-color-error)" }}>{option.description}{option.usage && option.usage !== option.value ? ` · ${t(option.usage)}` : ""}</Text>
                 </Button>
               ))}
             </Flexbox>
@@ -595,8 +704,10 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
             variant="borderless"
             value={text}
             disabled={busy}
+            role="combobox"
             placeholder={t("输入消息，使用 @ 提及或 / 命令")}
             aria-label={t("消息")}
+            aria-expanded={options.length > 0}
             aria-autocomplete="list"
             aria-controls={options.length ? "chat-completions" : undefined}
             aria-activedescendant={options.length ? `chat-completion-${selected % options.length}` : undefined}
@@ -604,11 +715,16 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
             style={{ padding: "10px 14px 2px", fontSize: 14 }}
             onChange={(event) => { updateDraft({ text: event.target.value }); compute(event.target.value, event.target.selectionStart); }}
             onClick={(event) => compute(event.currentTarget.value, event.currentTarget.selectionStart)}
+            onFocus={() => clearTimeout(blurTimer.current)}
             onKeyDown={keyDown}
             onPaste={paste}
             onBlur={() => { blurTimer.current = setTimeout(() => setQuery(null), 150); }}
             onCompositionStart={() => { composing.current = true; setQuery(null); }}
-            onCompositionEnd={(event) => { composing.current = false; compute(event.currentTarget.value, event.currentTarget.selectionStart); }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              compositionEndAt.current = Date.now();
+              compute(event.currentTarget.value, event.currentTarget.selectionStart);
+            }}
           />
           <Flexbox horizontal align="center" justify="space-between" gap={8} style={{ padding: "2px 8px 8px", flexWrap: "wrap", boxSizing: "border-box", width: "100%" }}>
             <Flexbox horizontal align="center" gap={2} style={{ flexShrink: 0 }}>
@@ -620,7 +736,10 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
               }} content={(
                 <Flexbox gap={8} style={{ width: "min(22rem, calc(100vw - 40px))", maxHeight: "min(60dvh, 28rem)", overflow: "hidden" }}>
                   <Flexbox horizontal align="center" justify="space-between" gap={8}>
-                    <Text strong fontSize={13}>{t("添加已连接终端")}</Text>
+                    <Flexbox horizontal align="center" gap={6}>
+                      <Text strong fontSize={13}>{t("添加已连接终端")}</Text>
+                      <HelpTip label={t("添加已连接终端")} help={t("最多选择 {{count}} 个终端", { count: 8 })} />
+                    </Flexbox>
                     <Button htmlType="button" size="small" variant="ghost" loading={terminalLoading} onClick={() => void loadTerminalOptions()}>{t("刷新")}</Button>
                   </Flexbox>
                   <Feedback inline error={terminalListError || undefined} />
@@ -638,7 +757,6 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                       })}
                     </Flexbox>
                     : <Text type="secondary" fontSize={12}>{t("当前范围内没有已连接终端")}</Text>}
-                  <Text type="secondary" fontSize={11}>{t("最多选择 {{count}} 个终端", { count: 8 })}</Text>
                 </Flexbox>
               )}>
                 <ActionIcon icon={Terminal} title={t("添加已连接终端")} aria-label={t("添加已连接终端")} disabled={busy} />
@@ -647,26 +765,21 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                 onClick={() => { setScopeDraft(undefined); setSettingsOpen(true); }} />
               <Modal open={settingsOpen} onCancel={() => setSettingsOpen(false)} title={t("输入框设置")}
                 footer={<Flexbox horizontal justify="flex-end" gap={8}>
-                  <Button htmlType="button" onClick={() => setSettingsOpen(false)}>{t("取消")}</Button>
-                  <Button htmlType="button" variant="primary" loading={scopeSaving} disabled={deviceScope === undefined || !scopeChanged || scopeSaving || busy} onClick={() => {
-                    if (scopeSelection !== null && (deviceScope === null || deviceScope?.some((id) => !scopeSelection.includes(id)))) {
-                      setResetWithScope(false); setConfirmScope(true);
-                    } else void saveDeviceScope(false).catch((failure) => {
-                      if (activeConversation.current === conversationId) setError(errorMessage(failure));
-                    });
-                  }}>{t("保存")}</Button>
+                  <Button htmlType="button" onClick={() => setSettingsOpen(false)}>{t("关闭")}</Button>
                 </Flexbox>}
                 width="min(44rem, calc(100vw - 2rem))"
                 styles={{ body: { minHeight: "min(600px, 90dvh)", maxHeight: "90dvh", overflowY: "auto" } }}>
                 <Tabs items={[
                   { key: "scope", label: t("Agent 设备范围"), children: (
-                    <Flexbox gap={6}>
-                      <Checkbox checked={scopeSelection === null} disabled={scopeSaving || deviceScope === undefined}
-                        onChange={(all) => setScopeDraft(all ? null : peers.map((peer) => peer.serverId))}>
-                        {t("允许全部设备（含新设备）")}
-                      </Checkbox>
+                    <Flexbox gap={8}>
+                      <Flexbox horizontal align="center" gap={6}>
+                        <Checkbox checked={scopeSelection === null} disabled={scopeSaving || !scopeLoaded}
+                          onChange={(all) => setScopeDraft(all ? null : peers.map((peer) => peer.serverId))}>
+                          {t("允许全部设备（含新设备）")}
+                        </Checkbox>
+                        <HelpTip label={t("Agent 设备范围")} help={t("仅允许勾选的设备。空选时只进行云端聊天。")} />
+                      </Flexbox>
                       {scopeSelection !== null && <>
-                        <Text fontSize={12} type="secondary">{t("仅允许勾选的设备。空选时只进行云端聊天。")}</Text>
                         <Flexbox horizontal align="center" gap={2} style={{ flexWrap: "wrap" }}>
                           <Button htmlType="button" size="small" variant="ghost" disabled={scopeSaving || scopeSelection.length === peers.length}
                             onClick={() => setScopeDraft(peers.map((peer) => peer.serverId))}>{t("全选")}</Button>
@@ -678,7 +791,10 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                         </Flexbox>
                         {scopeGroups.length > 0 && (
                           <Flexbox gap={6} role="group" aria-label={t("按分组")}>
-                            <Text fontSize={12} type="secondary">{t("按分组")} · {t("分组与设备可同时勾选，取并集")}</Text>
+                            <Flexbox horizontal align="center" gap={6}>
+                              <Text fontSize={12} type="secondary">{t("按分组")}</Text>
+                              <HelpTip label={t("按分组")} help={t("分组与设备可同时勾选，取并集")} />
+                            </Flexbox>
                             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))", gap: 8 }}>
                               {scopeGroups.map((group) => {
                                 const members = peers.filter((peer) => peer.groups?.includes(group));
@@ -712,19 +828,29 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                           </Checkbox></Block>)}
                         </div>
                       </>}
+                      <Flexbox horizontal justify="flex-end" gap={8} style={{ paddingTop: 8 }}>
+                        <Button htmlType="button" variant="outline" disabled={!scopeChanged || scopeSaving} onClick={() => setScopeDraft(undefined)}>{t("撤销修改")}</Button>
+                        <Button htmlType="button" variant="primary" loading={scopeSaving} disabled={!scopeLoaded || !scopeChanged || scopeSaving || busy} onClick={() => {
+                          if (scopeSelection !== null && (deviceScope === null || deviceScope?.some((id) => !scopeSelection.includes(id)))) {
+                            setResetWithScope(false); setConfirmScope(true);
+                          } else void saveDeviceScope(false).catch((failure) => {
+                            if (activeConversation.current === conversationId) setError(errorMessage(failure));
+                          });
+                        }}>{t("保存")}</Button>
+                      </Flexbox>
                     </Flexbox>) },
                   { key: "image", label: t("图片附件"), children: (
                     <Flexbox gap={12}>
                       <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                         <Text fontSize={12}>{t("图片质量 {{quality}}%", { quality: compression.quality })}</Text>
-                        <Slider min={30} max={95} step={5} value={compression.quality} disabled={busy} style={{ width: 160 }} onChange={(quality) => {
-                          setCompression({ ...compression, quality });
+                        <Slider aria-label={t("图片质量 {{quality}}%", { quality: compression.quality })} min={30} max={95} step={5} value={compression.quality} disabled={busy} style={{ width: 160 }} onChange={(quality) => {
+                          updateCompression({ ...compression, quality });
                         }} />
                       </label>
                       <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                         <Text fontSize={12}>{t("图片最长边")}</Text>
-                        <Select value={compression.edge} disabled={busy} style={{ width: 130 }} onChange={(edge) => {
-                          setCompression({ ...compression, edge: Number(edge) });
+                        <Select aria-label={t("图片最长边")} value={compression.edge} disabled={busy} style={{ width: 130 }} onChange={(edge) => {
+                          updateCompression({ ...compression, edge: Number(edge) });
                         }} options={[640, 960, 1280, 1600, 1920].map((edge) => ({ value: edge, label: `${edge} px` }))} />
                       </label>
                     </Flexbox>) },
@@ -737,14 +863,14 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                       </Flexbox>
                       <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                         <Text fontSize={12}>{t("最多同时显示几个运行")}</Text>
-                        <Select value={runStrip.maxRuns} style={{ width: 90 }} onChange={(maxRuns) => onRunStripChange({ ...runStrip, maxRuns: Number(maxRuns) })}
+                        <Select aria-label={t("最多同时显示几个运行")} value={runStrip.maxRuns} style={{ width: 90 }} onChange={(maxRuns) => onRunStripChange({ ...runStrip, maxRuns: Number(maxRuns) })}
                           options={Array.from({ length: RUN_STRIP_MAX_RUNS }, (_, index) => index + 1).map((count) => ({ value: count, label: String(count) }))} />
                       </label>
                     </Flexbox>) },
                 ]} />
               </Modal>
               <ActionIcon icon={HelpCircle} title={t("聊天帮助")} aria-label={t("聊天帮助")} onClick={onHelp} />
-              {allowed !== null && (
+              {scopeLoaded && allowed !== null && (
                 <ActionIcon icon={Lock} style={{ color: "var(--lobe-color-warning)" }}
                   title={visiblePeers.length ? t("设备范围受限") : t("纯云端聊天")}
                   aria-label={visiblePeers.length ? t("设备范围受限") : t("纯云端聊天")}
@@ -752,6 +878,19 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
               )}
             </Flexbox>
             <Flexbox horizontal align="center" gap={8} style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
+              {expanded.length >= 3200 && (
+                <Text
+                  fontSize={11}
+                  style={{
+                    fontVariantNumeric: "tabular-nums",
+                    whiteSpace: "nowrap",
+                    color: expanded.length > 4000 ? "var(--lobe-color-error)" : "var(--lobe-color-warning)",
+                  }}
+                  aria-live="polite"
+                >
+                  {expanded.length.toLocaleString()} / 4,000
+                </Text>
+              )}
               <Text type={capacity > 0 && used >= capacity ? "danger" : "secondary"} fontSize={11} style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }} title={t("云端上下文占用 / 上限")} aria-label={t("云端上下文占用 / 上限")}>
                 {used.toLocaleString()} / {capacity > 0 ? capacity.toLocaleString() : t("不限")}
               </Text>

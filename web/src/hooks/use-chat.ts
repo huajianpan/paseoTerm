@@ -7,6 +7,7 @@ import { combineMessages, compareMessageCursor, fetchMessages, MESSAGE_LIMIT, me
 import { LIVE_RUNS, type Run } from "@/lib/runs";
 
 const emptyWorkspace: Workspace = { pending: [], recent: [], runs: [], tasks: [] };
+const MAX_CATCHUP_PAGES = 5;
 
 export function useChat({ generation, healthy, subscribe }: Mesh, conversationId = "main", recentApprovals = false) {
   const active = usePageActive();
@@ -31,6 +32,8 @@ export function useChat({ generation, healthy, subscribe }: Mesh, conversationId
   const windowRef = useRef<MessageWindow | undefined>(undefined);
   const pagingRequest = useRef<AbortController | undefined>(undefined);
   const deferredHistory = useRef<{ reset: boolean; removals: MessageRemoval[] }>({ reset: false, removals: [] });
+  const recentApprovalsRef = useRef(recentApprovals);
+  recentApprovalsRef.current = recentApprovals;
 
   const showWindow = useCallback((next?: MessageWindow, updateBoundary = true) => {
     pagingRequest.current?.abort();
@@ -71,17 +74,37 @@ export function useChat({ generation, healthy, subscribe }: Mesh, conversationId
 
   const refreshMessages = useCallback(async (signal?: AbortSignal) => {
     const version = ++requests.current.messages;
+    let settled = false;
     try {
       const cursor = loadedCursor.current;
       const fresh = await fetchMessages(cursor, "since", signal, conversationId);
       let updates = fresh.messages;
       let batch = updates;
+      let pages = 0;
+      let capped = false;
       while (cursor && batch.length === MESSAGE_LIMIT && batch.at(-1)!.ts >= cursor.ts) {
+        if (pages >= MAX_CATCHUP_PAGES) {
+          capped = true;
+          break;
+        }
+        pages += 1;
         const page = await fetchMessages(batch.at(-1), "before", signal, conversationId);
         batch = page.messages.filter((item) => compareMessageCursor(item, cursor) > 0);
         updates = updates.concat(batch);
       }
       if (signal?.aborted || version !== requests.current.messages || activeConversation.current !== conversationId) return;
+      if (capped) {
+        const latest = combineMessages([], updates);
+        oldestCursor.current = latest.at(-1);
+        loadedCursor.current = latest[0];
+        setOlder(true);
+        setSummaryThrough(fresh.summaryThrough);
+        setMessages(latest);
+        setInitial(false);
+        setError("");
+        settled = true;
+        return;
+      }
       if (!cursor && !oldestCursor.current) {
         oldestCursor.current = updates.at(-1);
         setOlder(updates.length >= MESSAGE_LIMIT);
@@ -90,10 +113,15 @@ export function useChat({ generation, healthy, subscribe }: Mesh, conversationId
       setSummaryThrough(fresh.summaryThrough);
       setMessages((current) => combineMessages(current, updates));
       setInitial(false);
-      setSyncVersion((previous) => previous + 1);
       setError("");
+      settled = true;
     } catch (failure) {
-      if (!signal?.aborted && version === requests.current.messages && activeConversation.current === conversationId) setError(errorMessage(failure));
+      if (!signal?.aborted && version === requests.current.messages && activeConversation.current === conversationId) {
+        setError(errorMessage(failure));
+        settled = true;
+      }
+    } finally {
+      if (settled) setSyncVersion((previous) => previous + 1);
     }
   }, [conversationId]);
 
@@ -126,7 +154,7 @@ export function useChat({ generation, healthy, subscribe }: Mesh, conversationId
     const version = ++requests.current.workspace;
     try {
       const [approvals, runs, tasks] = await Promise.all([
-        api<Pick<Workspace, "pending"> & Partial<Pick<Workspace, "recent">>>(`/api/agent-approvals?recent=${recentApprovals ? "1" : "0"}&conversation=${encodeURIComponent(conversationId)}`, "GET", undefined, signal),
+        api<Pick<Workspace, "pending"> & Partial<Pick<Workspace, "recent">>>(`/api/agent-approvals?recent=${recentApprovalsRef.current ? "1" : "0"}&conversation=${encodeURIComponent(conversationId)}`, "GET", undefined, signal),
         api<Pick<Workspace, "runs">>(`/api/agent-runs?active=1&brief=1&conversation=${encodeURIComponent(conversationId)}`, "GET", undefined, signal),
         api<Pick<Workspace, "tasks">>(`/api/tasks?limit=50&conversation=${encodeURIComponent(conversationId)}`, "GET", undefined, signal),
       ]);
@@ -142,7 +170,14 @@ export function useChat({ generation, healthy, subscribe }: Mesh, conversationId
     } catch (failure) {
       if (!signal?.aborted && version === requests.current.workspace && activeConversation.current === conversationId) setWorkspaceError(errorMessage(failure));
     }
-  }, [conversationId, recentApprovals]);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!active || !recentApprovals) return;
+    const controller = new AbortController();
+    void refreshWorkspace(controller.signal);
+    return () => controller.abort();
+  }, [active, recentApprovals, refreshWorkspace]);
 
   useLayoutEffect(() => {
     if (activeConversation.current !== conversationId) {

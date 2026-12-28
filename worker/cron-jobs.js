@@ -465,7 +465,13 @@ export class CronJobs {
       await this.saveJob(input, byPeer.get(peerId) ?? null, "monitor", { monitor: true });
       byPeer.delete(peerId);
     }
-    for (const job of byPeer.values()) await this.delete(job);
+    const now = Date.now();
+    for (const job of byPeer.values()) {
+      await this.batch([
+        this.cancelPending(job.id, now, "deleted"),
+        this.stmt("DELETE FROM cron_jobs WHERE id = ?", job.id),
+      ]);
+    }
   }
 
   async ingestMonitor(row, status, output) {
@@ -485,7 +491,7 @@ export class CronJobs {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row.peer_id, now, sample.cpu, sample.mem, sample.disk, sample.load1, sample.load5,
       sample.up !== null ? Math.round(sample.up) : null, rxRate, txRate, sample.rx, sample.tx);
     const config = await this.monitorConfig();
-    if (!config.enabled) return;
+    if (!config.enabled || !config.peerIds.includes(row.peer_id)) return;
     const fired = [];
     for (const metric of ["cpu", "mem", "disk"]) {
       const value = sample[metric];
@@ -563,7 +569,7 @@ export class CronJobs {
 
   async testMonitorWebhook(input) {
     const config = await this.monitorConfig();
-    const url = String(input?.webhookUrl || config.webhookUrl || "").trim();
+    const url = String(input?.webhookUrl !== undefined ? input.webhookUrl : (config.webhookUrl || "")).trim();
     if (!/^https?:\/\//i.test(url)) throw new CronInputError("请先填写 http(s) 回调地址");
     try {
       const response = await fetch(url, {

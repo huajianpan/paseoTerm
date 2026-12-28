@@ -22,7 +22,7 @@ const DOUBLE_TAP_DELAY = 350;
 const TAP_SLOP = 16;
 const ZH_MAP: Record<string, string> = {
 "$": "¥", ";": "；", "'": "‘", ",": "，", ".": "。", "/": "、", "?": "？",
-"[": "", "{": "『", "}": "』", "(": "（", ")": "）", "!": "！",
+"[": "【", "]": "】", "{": "『", "}": "』", "(": "（", ")": "）", "!": "！",
 ":": "：", '"': "“", "<": "《", ">": "》", "`": "·", "~": "～", "_": "—", "^": "……", "\\": "、",
 };
 const SETTINGS_KEY = "paseoTerm.termKeyboard.v1";
@@ -36,6 +36,7 @@ element: HTMLButtonElement;
 startY: number;
 swiped: boolean;
 repeated: boolean;
+cancelled: boolean;
 timer?: ReturnType<typeof setTimeout>;
 interval?: ReturnType<typeof setInterval>;
 };
@@ -49,16 +50,20 @@ catch { return DEFAULTS;}
 }
 
 let audioCtx: AudioContext | undefined;
+let clickNoiseBuf: AudioBuffer | undefined;
 function clickSound() {
 try {
 audioCtx??= new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext}).webkitAudioContext)();
 const ctx = audioCtx;
+if (ctx.state === "suspended") void ctx.resume().catch(() => {});
 const t = ctx.currentTime;
-const len = Math.floor(ctx.sampleRate * 0.03);
-const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-const ch = buf.getChannelData(0);
-for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
-const noise = ctx.createBufferSource(); noise.buffer = buf;
+if (!clickNoiseBuf || clickNoiseBuf.sampleRate !== ctx.sampleRate) {
+  const len = Math.floor(ctx.sampleRate * 0.03);
+  clickNoiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const ch = clickNoiseBuf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+}
+const noise = ctx.createBufferSource(); noise.buffer = clickNoiseBuf;
 const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 2100 + Math.random() * 500; bp.Q.value = 0.8;
 const ng = ctx.createGain(); ng.gain.setValueAtTime(0.18, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
 noise.connect(bp); bp.connect(ng); ng.connect(ctx.destination); noise.start(t);
@@ -75,9 +80,10 @@ th.connect(tg); tg.connect(ctx.destination); th.start(t); th.stop(t + 0.07);
 } catch { /* 音频不可用时静默 */}
 }
 
-export function TerminalKeyboard({ onData, onSpecial}: {
+export function TerminalKeyboard({ onData, onSpecial, onHeightChange }: {
 onData: (data: string) => void;
-onSpecial: (data: string, key: string) => void;
+onSpecial: (data: string, key: string, modifiers?: { ctrl: boolean; shift: boolean; alt: boolean }) => void;
+onHeightChange?: (height: number) => void;
 }) {
 const { t} = useTranslation();
 const [settings, setSettings] = useState<KbSettings>(loadSettings);
@@ -166,6 +172,38 @@ useLayoutEffect(() => {
   };
 }, []);
 
+useLayoutEffect(() => {
+  if (collapsed || settings.bottom > 0) {
+    onHeightChange?.(0);
+    return () => { onHeightChange?.(0); };
+  }
+  const panel = panelRef.current;
+  if (!panel) {
+    onHeightChange?.(0);
+    return;
+  }
+  const report = () => onHeightChange?.(Math.ceil(panel.getBoundingClientRect().height));
+  report();
+  const observer = new ResizeObserver(report);
+  observer.observe(panel);
+  return () => {
+    observer.disconnect();
+    onHeightChange?.(0);
+  };
+}, [collapsed, onHeightChange, settings.bottom, settings.size]);
+
+useEffect(() => {
+  const clampBall = () => {
+    setBallPos((current) => {
+      const clampedTop = Math.min(Math.max(8, window.innerHeight - 50), Math.max(8, current.top));
+      return clampedTop === current.top ? current : { ...current, top: clampedTop };
+    });
+  };
+  clampBall();
+  window.addEventListener("resize", clampBall);
+  return () => window.removeEventListener("resize", clampBall);
+}, []);
+
 useEffect(() => {
   const observer = new MutationObserver(() => setDark(document.documentElement.classList.contains("dark")));
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
@@ -212,37 +250,43 @@ if (k === "Caps") { setCaps(!st.caps); return;}
 if (k === "Ctrl") { setCtrl(!st.ctrl); return;}
 if (k === "Alt") { setAlt(!st.alt); return;}
 const shifted = forceShift || st.shift;
+const activeMods = { ctrl: st.ctrl, shift: shifted, alt: st.alt };
 if (k === "⌫") {
-if (st.settings.compose && st.buf) {
+if (st.settings.compose && st.buf && !st.ctrl && !st.alt) {
   setDraft((draft) => draft.caret === 0 ? draft : {
     buf: draft.buf.slice(0, draft.caret - 1) + draft.buf.slice(draft.caret),
     caret: draft.caret - 1,
   });
-} else onSpecial("\x7f", "Backspace");
+} else onSpecial("\x7f", "Backspace", activeMods);
 } else if (k === "⏎") {
-if (st.settings.compose && st.buf) { onData(st.buf + "\r"); setDraft(EMPTY_DRAFT);}
-else onSpecial("\r", "Enter");
-} else if (k === "Tab") onSpecial("\t", "Tab");
-else if (k === "←") onSpecial("\x1b[D", "ArrowLeft");
-else if (k === "→") onSpecial("\x1b[C", "ArrowRight");
-else if (k === "↑") onSpecial("\x1b[A", "ArrowUp");
-else if (k === "↓") onSpecial("\x1b[B", "ArrowDown");
+if (st.settings.compose && st.buf && !st.ctrl && !st.alt) { onData(st.buf + "\r"); setDraft(EMPTY_DRAFT);}
+else onSpecial("\r", "Enter", activeMods);
+} else if (k === "Tab") onSpecial("\t", "Tab", activeMods);
+else if (k === "←") onSpecial("\x1b[D", "ArrowLeft", activeMods);
+else if (k === "→") onSpecial("\x1b[C", "ArrowRight", activeMods);
+else if (k === "↑") onSpecial("\x1b[A", "ArrowUp", activeMods);
+else if (k === "↓") onSpecial("\x1b[B", "ArrowDown", activeMods);
 else {
 let ch = k === "空格"? " ": k;
 if (shifted && cell.up) ch = cell.up;
 else if (/^[a-z]$/.test(ch) && shifted!== st.caps) ch = ch.toUpperCase();
-if (st.settings.zh && ZH_MAP[ch]) ch = ZH_MAP[ch];
-// 控制指令（Ctrl/Alt 组合）不是字符输入：绕过候选区直接发送
-if (st.ctrl) {
-  const upper = ch.toUpperCase();
-  const code = /^[A-Z]$/.test(upper) ? upper.charCodeAt(0) - 64
-    : upper === "@" || upper === " " ? 0
-    : upper === "[" ? 27 : upper === "\\" ? 28 : upper === "]" ? 29
-    : upper === "^" ? 30 : upper === "_" ? 31 : upper === "?" ? 127
-    : upper >= "3" && upper <= "7" ? upper.charCodeAt(0) - 51 + 27 : undefined;
-  if (code !== undefined) onData(String.fromCharCode(code)); else emit(ch);
-} else if (st.alt) onData("\x1b" + ch);
-else emit(ch);
+if (st.settings.zh && !st.ctrl && !st.alt && ZH_MAP[ch]) ch = ZH_MAP[ch];
+// 控制指令（Ctrl/Alt 组合，含 Ctrl+Alt+<key>）不是字符输入：绕过候选区直接发送
+if (st.ctrl || st.alt) {
+  let out = ch;
+  if (st.ctrl) {
+    const upper = ch.toUpperCase();
+    const code = /^[A-Z]$/.test(upper) ? upper.charCodeAt(0) - 64
+      : upper === "@" || upper === " " ? 0
+      : upper === "[" ? 27 : upper === "\\" ? 28 : upper === "]" ? 29
+      : upper === "^" ? 30 : upper === "_" ? 31 : upper === "?" ? 127
+      : upper >= "3" && upper <= "7" ? upper.charCodeAt(0) - 51 + 27 : undefined;
+    if (code !== undefined) out = String.fromCharCode(code);
+  }
+  if (st.alt) out = "\x1b" + out;
+  if (st.ctrl && !st.alt && out === ch) emit(ch);
+  else onData(out);
+} else emit(ch);
 }
 if (st.shift &&!forceShift) setShift(false);
 if (st.ctrl) setCtrl(false);
@@ -266,7 +310,7 @@ const gesture = gesturesRef.current.get(pointerId);
 if (!gesture) return;
 gesturesRef.current.delete(pointerId);
 clearGestureTimers(gesture);
-markPressed(gesture.cell.k, false);
+if (!gesture.cancelled) markPressed(gesture.cell.k, false);
 try { if (gesture.element.hasPointerCapture(pointerId)) gesture.element.releasePointerCapture(pointerId);} catch {}
 return gesture;
 }
@@ -296,14 +340,20 @@ if (!gesture.swiped) pressRef.current(gesture.cell);
 
 function moveGesture(event: { pointerId: number; clientX: number; clientY: number}) {
 const gesture = gesturesRef.current.get(event.pointerId);
-if (!gesture) return;
-if (!gesture.swiped && gesture.startY - event.clientY > SWIPE_THRESHOLD) {
+if (!gesture || gesture.cancelled) return;
+const canSwipeUp = !!(gesture.cell.up || /^[a-z]$/.test(gesture.cell.k));
+if (!gesture.swiped && canSwipeUp && gesture.startY - event.clientY > SWIPE_THRESHOLD) {
 gesture.swiped = true;
 clearGestureTimers(gesture);
 }
 const rect = gesture.element.getBoundingClientRect();
-if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+const outsideHoriz = event.clientX < rect.left || event.clientX > rect.right;
+const outsideBottom = event.clientY > rect.bottom;
+const outsideTop = event.clientY < rect.top && !canSwipeUp;
+if (outsideHoriz || outsideBottom || outsideTop) {
+gesture.cancelled = true;
 clearGestureTimers(gesture);
+markPressed(gesture.cell.k, false);
 }
 }
 
@@ -311,7 +361,7 @@ function startGesture(event: ReactPointerEvent<HTMLButtonElement>, cell: Cell) {
 if (event.button !== 0) return;
 event.preventDefault();
 forgetGesture(event.pointerId);
-const gesture: RepeatGesture = { cell, element: event.currentTarget, startY: event.clientY, swiped: false, repeated: false};
+const gesture: RepeatGesture = { cell, element: event.currentTarget, startY: event.clientY, swiped: false, repeated: false, cancelled: false };
 gesturesRef.current.set(event.pointerId, gesture);
 markPressed(cell.k, true);
 if (!NO_REPEAT_KEYS.has(cell.k)) {
@@ -322,7 +372,7 @@ try { event.currentTarget.setPointerCapture(event.pointerId);} catch {}
 
 function finishGesture(pointerId: number) {
 const gesture = forgetGesture(pointerId);
-if (!gesture || gesture.repeated) return;
+if (!gesture || gesture.repeated || gesture.cancelled) return;
 const forceShift = gesture.swiped && !!(gesture.cell.up || /^[a-z]$/.test(gesture.cell.k));
 pressRef.current(gesture.cell, forceShift);
 }
@@ -358,8 +408,12 @@ cancelAllGestures();
 }, []);
 
 function pressEsc() {
-if (stateRef.current.settings.sound) clickSound();
-onSpecial("\x1b", "Escape");
+const st = stateRef.current;
+if (st.settings.sound) clickSound();
+onSpecial("\x1b", "Escape", { ctrl: st.ctrl, shift: st.shift, alt: st.alt });
+if (st.shift) setShift(false);
+if (st.ctrl) setCtrl(false);
+if (st.alt) setAlt(false);
 }
 function sendBuf() {
 if (!buf) return;
@@ -540,21 +594,23 @@ function renderKey(cell: Cell) {
 const armed = (cell.k === "Ctrl" && ctrl) || (cell.k === "Alt" && alt) ||
 (cell.k === "⇧ Shift" && shift) || (cell.k === "Caps" && caps) || (cell.k === "中/英" && settings.zh);
 const pressed = (pressedKeys[cell.k] ?? 0) > 0;
-const zh = (c: string) => (settings.zh && ZH_MAP[c]? ZH_MAP[c]: c);
-const lo = /^[a-z]$/.test(cell.k)? (shift!== caps? cell.k.toUpperCase(): cell.k): zh(cell.k);
+const zh = (c: string) => (settings.zh && !ctrl && !alt && ZH_MAP[c]? ZH_MAP[c]: c);
+const lo = cell.k === "空格" ? t("空格") : /^[a-z]$/.test(cell.k)? (shift!== caps? cell.k.toUpperCase(): cell.k): zh(cell.k);
 const up = cell.up? zh(cell.up): undefined;
+const ariaLabel = cell.k === "中/英" ? t("中/英") : cell.k === "空格" ? t("空格") : undefined;
 return (
 <button
 key={cell.k}
 type="button"
 className="mesh-terminal-key"
+aria-label={ariaLabel}
 style={keyStyle(cell, armed, pressed)}
 data-pressed={pressed || undefined}
 onPointerDown={(event) => startGesture(event, cell)}
 onPointerLeave={(event) => pauseGesture(event.pointerId)}
 onLostPointerCapture={(event) => forgetGesture(event.pointerId)}
 >
-{cell.k === "中/英"? (settings.zh? "中": "英"): up? (
+{cell.k === "中/英"? (settings.zh? t("中"): t("英")): up? (
 <>
 <span style={{ fontSize: 9, lineHeight: 1, color: shift ? pal.upShift : pal.upText, fontWeight: shift ? 700 : 400 }}>{up}</span>
 <span style={{ fontSize: keyFont - 1, lineHeight: 1.1, color: shift ? pal.loShift : undefined }}>{lo}</span>

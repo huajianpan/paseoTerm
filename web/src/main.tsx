@@ -32,12 +32,17 @@ import autoCompleteCss from "@lobehub/ui/css/AutoComplete.css?url";
 import tooltipCss from "@lobehub/ui/css/Tooltip.css?url";
 import toastCss from "@lobehub/ui/css/Toast.css?url";
 
+const anchor = document.head.querySelector('style[data-vite-dev-id*="index.css"], link[rel="stylesheet"]')
+  ?? document.head.querySelector("style");
+const lobeLinks = document.createDocumentFragment();
 for (const href of [themeCss, styleCss, consoleShellCss, consoleNavCss, authLayoutCss, chatItemCss, tokenTagCss, selectCss, checkboxCss, switchCss, tabsCss, modalCss, paginationCss, dropdownMenuCss, contextMenuCss, sortableListCss, autoCompleteCss, tooltipCss, toastCss]) {
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = href;
-  document.head.append(link);
+  lobeLinks.append(link);
 }
+if (anchor) document.head.insertBefore(lobeLinks, anchor);
+else document.head.append(lobeLinks);
 
 initializePwa();
 window.addEventListener("load", () => preloadHintCatalog(), { once: true });

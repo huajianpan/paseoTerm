@@ -11,6 +11,24 @@ export const INLINE_IMAGE_TOTAL = 384 * 1024;
 export const EXTRACTED_TEXT_CHARS = 8000;
 export const EXTRACTED_TEXT_TOTAL = 16000;
 export const DEFAULT_IMAGE_COMPRESSION = { quality: 80, edge: 1280 };
+export type ImageCompression = typeof DEFAULT_IMAGE_COMPRESSION;
+const IMAGE_COMPRESSION_STORAGE_KEY = "mesh-v2.image-compression";
+const VALID_IMAGE_EDGES = [640, 960, 1280, 1600, 1920];
+
+export function readImageCompression(): ImageCompression {
+  try {
+    const saved = JSON.parse(localStorage.getItem(IMAGE_COMPRESSION_STORAGE_KEY) || "null") as Partial<ImageCompression> | null;
+    const quality = typeof saved?.quality === "number" && Number.isInteger(saved.quality) && saved.quality >= 30 && saved.quality <= 95
+      ? saved.quality : DEFAULT_IMAGE_COMPRESSION.quality;
+    const edge = typeof saved?.edge === "number" && VALID_IMAGE_EDGES.includes(saved.edge)
+      ? saved.edge : DEFAULT_IMAGE_COMPRESSION.edge;
+    return { quality, edge };
+  } catch { return DEFAULT_IMAGE_COMPRESSION; }
+}
+
+export function saveImageCompression(compression: ImageCompression) {
+  try { localStorage.setItem(IMAGE_COMPRESSION_STORAGE_KEY, JSON.stringify(compression)); } catch {}
+}
 
 export type AttachmentKind = "image" | "text" | "docx" | "xlsx" | "transfer";
 export type InlineImage = { name: string; size: number; mime: "image/jpeg"; contentB64: string };

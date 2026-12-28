@@ -914,17 +914,17 @@ CREATE INDEX IF NOT EXISTS idx_d1keep_approval_age ON batch_approval_decisions(d
 // those are secrets held by the parent conversation/adapters).
 export const SEED_PEERS = [
   {
-    server_id: "srv_demo_hub", name: "muse", at_name: "muse", relay: "relay.paseo.sh:443",
+    server_id: "srv_yQkgP0HbFzXl", name: "muse", at_name: "muse", relay: "relay.paseo.sh:443",
     groups: ["core"],
     note: "本机 (hub); muse unavailable (MSP fingerprint mismatch)",
   },
   {
-    server_id: "srv_demo_a", name: "A", at_name: "a", relay: "relay.example.com:443",
+    server_id: "srv_o8CtnstfictY", name: "A", at_name: "a", relay: "paseo.351152.xyz:443",
     groups: [],
     note: "custom relay; native host registration unsupported_capability (old daemon, upgrade pending)",
   },
   {
-    server_id: "srv_demo_b", name: "B", at_name: "b", relay: "relay.paseo.sh:443",
+    server_id: "srv_iKia7rXG1fnD", name: "B", at_name: "b", relay: "relay.paseo.sh:443",
     groups: ["core"],
     note: "native host registration online; target commands and authentication are checked on the peer when needed",
   },
@@ -1408,7 +1408,7 @@ export async function ensureInit(env) {
     if (cols && !cols.some((c) => c.name === "fs_root")) {
       await qRun(env, "ALTER TABLE peers ADD COLUMN fs_root TEXT NOT NULL DEFAULT ''");
     }
-    // M4: filesystem meta is per channel. Adapter, Paseo and SSH each own
+    // M4: filesystem meta is per channel. Adapter, Paseo, Kettu and SSH each own
     // their home/separator/transfer root so a dual-channel peer can never
     // overwrite another channel's measured values. Legacy fs_* is backfilled
     // into the channel(s) each peer actually has and kept as a compatibility
@@ -2033,7 +2033,7 @@ export const CLOUD_SSH_PROBE_MS = 120000;
 // below, NOT against the probe interval.
 export const CLOUD_ALARM_MS = 120000;
 const PASEO_RECONNECT_MAX_MS = 15 * 60_000;
-// A foreground open with a working SSH fallback must not sit behind the
+// A foreground open with a working Kettu/SSH fallback must not sit behind the
 // full background reconnect budget. Known-offline/backoff peers are
 // skipped immediately; this only bounds the ambiguous first dial.
 const PASEO_FALLBACK_CONNECT_MS = 5000;
@@ -2423,15 +2423,17 @@ async function getPreviewCfConfig(env, settings) {
   const token = String(row?.cf_api_token || "");
   const derivedProject = settings?.platformDomain?.endsWith(".pages.dev")
     ? settings.platformDomain.slice(0, -".pages.dev".length).split(".").pop() : "";
+  const accountId = String(row?.cf_account_id || "");
+  const project = String(row?.cf_pages_project || "") || derivedProject || "";
   return {
     token,
-    accountId: String(row?.cf_account_id || ""),
-    project: String(row?.cf_pages_project || "") || derivedProject || "",
+    accountId,
+    project,
     view: {
-      configured: !!token,
+      configured: !!(token && accountId && project),
       tokenHint: token ? `••••${token.slice(-4)}` : "",
-      accountId: String(row?.cf_account_id || ""),
-      project: String(row?.cf_pages_project || "") || derivedProject || "",
+      accountId,
+      project,
     },
   };
 }
@@ -4473,9 +4475,10 @@ function taskView(r) {
 // The agent's "brain" lives here in the Worker: an LLM (any configured
 // OpenAI-compatible endpoint) thinks, calls tools, sees results, and
 // thinks again. The tools are the room's existing cloud channels —
-// paseo-engine for Paseo peers, ssh-engine (exec + SFTP) for SSH
-// peers — so a machine needs NOTHING installed: a pairing link or an
-// SSH credential is enough. All run state lives in D1 (agent_runs /
+// paseo-engine for Paseo peers, kettu-engine (exec + file transfer) for
+// Kettu peers, ssh-engine (exec + SFTP) for SSH peers — so a machine needs
+// NOTHING installed: a pairing link or an SSH credential is enough. All run
+// state lives in D1 (agent_runs /
 // agent_steps / agent_tool_outputs); the DO only steps the machine
 // (one invocation = one LLM round + that round's tool queue), kicks
 // itself for the next round, and the 120s alarm sweeps up stalls,
@@ -5739,7 +5742,7 @@ export const CLOUD_ROLE_TOOLS = [
     type: "function",
     function: {
       name: "copy_to_peer",
-      description: "把一个文件从一台 peer 复制到一台或多台其他 peer 的目标目录，走既有 Paseo/SSH 通道并做 sha256 对拍。云端角色没有本机文件，source_peer_id 必填；只支持单个文件，不支持目录；单文件上限由全局设置决定（默认 512 MiB）。目标目录会创建，同名目标会避让改名；离线目标单独失败。跨机写入属于高风险操作，按当前权限模式审批。targets 传数组本体，不要传 JSON 字符串。",
+      description: "把一个文件从一台 peer 复制到一台或多台其他 peer 的目标目录，走既有 Paseo/Kettu/SSH 通道并做 sha256 对拍。云端角色没有本机文件，source_peer_id 必填；只支持单个文件，不支持目录；单文件上限由全局设置决定（默认 512 MiB）。目标目录会创建，同名目标会避让改名；离线目标单独失败。跨机写入属于高风险操作，按当前权限模式审批。targets 传数组本体，不要传 JSON 字符串。",
       parameters: {
         type: "object",
         properties: {
@@ -6647,14 +6650,14 @@ export function cloudRoleSystemPrompt(skill, roster, mode, originalText = "", co
     "你是 PaseoTerm 群聊中的「云端」角色，也是全平台唯一的 Agent；代表平台自身（Worker、Durable Object、D1），不是客户机，没有 daemon 在线状态。当前权限模式：" + (modeNames[mode] || "询问") + "。",
     mode === "plan" ? "本次为规划模式：只做只读巡检并给出方案；不要调用 run_on_peers、write_file、copy_to_peer 或任何写操作。" : "",
     restricted ? "本会话设备范围受限，只能操作或读取当前名册内的设备。需要其他设备时请用户先调整输入框设置。名册为空时只做云端聊天和可用的非设备工具。审批不能放宽设备范围。" : "",
-    "设备上没有 Agent，也不会新建或唤醒设备侧 Agent。所有非 /exec 用户消息都进入你；@某台只是目标提示。设备操作由平台通过既有 SSH/Paseo 通道执行命令、读写文件和复制文件。",
+    "设备上没有 Agent，也不会新建或唤醒设备侧 Agent。所有非 /exec 用户消息都进入你；@某台只是目标提示。设备操作由平台通过既有 Paseo/Kettu/SSH 通道执行命令、读写文件和复制文件。",
     "先识别用户意图：纯平台对象与操作依据下方内置平台技能；客户机事项依据本轮原话、注入名册和连续会话判断。",
     "使用 note_save、note_get、note_list、note_delete 在跨轮之间记住数字、事实和待办；记忆只属于云端角色，对用户统一称「记忆」，不要叫便签。",
     "使用 http_fetch 按技能或用户指令请求 http/https 地址以获取信息或调用外部 API。GET 和 HEAD 为只读，写操作按当前权限模式审批。",
     "使用 web_search 在不知道具体网址时搜索公开网页；query 为 1–500 字符，count 默认 5、最多 10，结果是标题、链接和摘要。",
     "云端小工具包：使用 get_time 查当前时间与时区，calculate 计算算术表达式，text_tools 做 Base64/URL/JSON/SHA-256/MD5 处理。三者均在云端本地执行。",
     "mcp__ 开头的工具由已启用的远程 MCP 服务器提供，可按工具说明用于外部查询或操作，并受当前权限模式约束。",
-    "设备工具：run_on_peers 执行命令；list_dir、read_file、write_file 直接读写指定 peer 的文件（必须传 peer_id）；copy_to_peer 跨 peer 复制单个文件（云端没有本机文件，source_peer_id 必填）。这些工具都走既有 Paseo/SSH 通道，不创建聊天任务、不发群消息、不创建设备侧 Agent。",
+    "设备工具：run_on_peers 执行命令；list_dir、read_file、write_file 直接读写指定 peer 的文件（必须传 peer_id）；copy_to_peer 跨 peer 复制单个文件（云端没有本机文件，source_peer_id 必填）。这些工具都走既有 Paseo/Kettu/SSH 通道，不创建聊天任务、不发群消息、不创建设备侧 Agent。",
     "分解与平台适配：先在云端把用户的集体意图分解为每台或每组设备的具体执行；同平台一组调用一次 run_on_peers，不同平台按名册的 shell、路径分隔符和平台类型分组多次调用，每组使用该平台的命令形式。不得把一个命令串无差别打给所有平台，也不得把集体原话原样下发为设备命令或单机指令。",
     explicitToolContext ? String(explicitToolContext) : "",
     "简单命令（查状态、跑一条命令、看个输出）直接执行：多台用 run_on_peers，平台事项用对应平台工具，一步到位，禁止先探索环境再动手。run_on_peers 的目标集合由你根据用户指代和注入名册判断：全称指代（所有/每台/都/全部）用全部在线者，点名用被点名者，特征指代按名册属性匹配，上下文只指向一台就只发那台；实在判断不了才问用户一句，不许默认全发。targets 省略或传 online 表示全部在线 peer（仅在确需全体时使用），也可传 @名/peer_id 数组；离线目标标 skipped: offline，单台失败不影响其他目标。",
@@ -7933,6 +7936,7 @@ export function agentRunView(run, peers, latestStep = null, heartbeat = null, st
     } catch { /* malformed pending never breaks the view */ }
   }
   const progressAt = latestStep && latestStep.created ? latestStep.created : run.created || 0;
+  const endAt = AGENT_RUN_TERMINAL.includes(run.status) ? (run.updated || run.created || now()) : now();
   return {
     id: run.id, taskId: run.task_id, peerId: run.peer_id, peerAt: run.peer_id === CLOUD_ROLE_ID ? CLOUD_ROLE_AT : (p ? p.atName : run.peer_id),
     batchId: run.batch_id, conversationId: run.conversation_id || DEFAULT_CONVERSATION_ID,
@@ -7943,7 +7947,7 @@ export function agentRunView(run, peers, latestStep = null, heartbeat = null, st
     budgetTokens: run.budget_tokens, maxSteps: run.max_steps,
     pendingApproval: pending, pendingXcopy, lastError: run.last_error || "", finalText: summarizeChatReply(run.final_text || ""),
     created: run.created, updated: run.updated,
-    elapsedMs: Math.max(0, now() - (run.created || now())),
+    elapsedMs: Math.max(0, endAt - (run.created || endAt)),
     lastProgressAt: progressAt, lastProgressKey: latestStep && latestStep.id ? latestStep.id : "start-" + run.created,
     lastProgressSummary: agentStepSummary(latestStep), currentStepSummary: agentCurrentStepSummary(run, latestStep),
     heartbeatAt: heartbeat && heartbeat.heartbeatAt || 0, channelAlive: !!(heartbeat && heartbeat.channelAlive), stalled: !!stalled,
@@ -9925,7 +9929,7 @@ export class MeshRoom {
   }
   armPeerGrace(peerId) {
     this._clearGraceTimer(peerId);
-    // Paseo-direct and cloud-SSH terminal sessions ride the room's own
+    // Paseo-direct and cloud Kettu/SSH terminal sessions ride the room's own
     // connections, not this adapter — an adapter blip must not park or
     // kill them.
     for (const s of this.termSessions.values()) if (s.peerId === peerId && s.cloud !== "paseo" && s.cloud !== "ssh" && s.cloud !== "kettu") s.parkedAt = now();
@@ -9938,7 +9942,7 @@ export class MeshRoom {
           this.termSessions.delete(sid);
         }
       }
-      // H1: only the adapter channel goes away here; Paseo/SSH keep
+      // H1: only the adapter channel goes away here; Paseo/Kettu/SSH keep
       // the union online if either route is still alive.
       this.setChannelPresence(peerId, "adapter", false).catch(() => {});
     }, PEER_GRACE_MS);
@@ -10244,9 +10248,9 @@ export class MeshRoom {
     return null;
   }
   // Coarse channel selection at an operation's open boundary: Paseo first,
-  // SSH when Paseo is known offline/in backoff or its initial dial fails
-  // before any command/bytes have been dispatched. Callers must not switch
-  // channels again after their operation has started.
+  // then Kettu, then SSH when earlier channels are known offline/in backoff
+  // or the initial dial fails before any command/bytes have been dispatched.
+  // Callers must not switch channels again after their operation has started.
   async openPeerChannel(peerId, { connectTimeoutMs = 30000 } = {}) {
     const configs = await this.peerChannelRows(peerId);
     const selected = this.selectPeerChannelConfig(configs, peerId);
@@ -10286,7 +10290,7 @@ export class MeshRoom {
     }
   }
   // Transfer receivers choose their channel once, before any bytes flow:
-  // Paseo when it opens, SSH when Paseo is unavailable, adapter otherwise.
+  // Paseo when it opens, Kettu/SSH when Paseo is unavailable, adapter otherwise.
   async chooseTransferTargetKind(peerId) {
     const channel = await this.openPeerChannel(peerId, { connectTimeoutMs: 30000 });
     if (!channel) return "adapter";
@@ -10896,7 +10900,7 @@ export class MeshRoom {
       const eol = win ? "\r" : "\n";
       // H5: once dispatch starts the remote command may have run. A
       // transport failure here must be reported as unknown, never as a
-      // pre-dispatch failure that a caller could safely retry on SSH.
+      // pre-dispatch failure that a caller could safely retry on another channel.
       dispatched = true;
       try {
         await client.terminalInput(terminalId, { type: "input", data: String(command ?? "") + eol });
@@ -12519,8 +12523,8 @@ export class MeshRoom {
         return {
           ok: false, error_kind: timedOut ? "timeout" : "unknown_result", dispatched: true, uncertain: true,
           error: timedOut
-            ? "Paseo 命令已派发但超时，结果未知（未切 SSH 重跑）"
-            : "Paseo 命令已派发但连接中断，结果未知（未切 SSH 重跑）",
+            ? "Paseo 命令已派发但超时，结果未知（未切通道重跑）"
+            : "Paseo 命令已派发但连接中断，结果未知（未切通道重跑）",
         };
       }
       return null;
@@ -12555,16 +12559,16 @@ export class MeshRoom {
             return { ok: false, error_kind: "timeout", error: r.error || "Paseo 命令超时", stdout: "", stderr: "" };
           }
           // Nothing was sent to the daemon: the open phase failed before
-          // dispatch, so the coarse fallback may run this command on SSH.
+          // dispatch, so the coarse fallback may run this command on another channel.
           if (channel.alternate) return runEngine(channel.alternate.kind, channel.alternate.row);
           return { ok: false, error_kind: "transport", error: r.error || "Paseo 命令派发失败" };
         }
       } catch (error) {
         if (error && error.dispatched) {
           return { ok: false, error_kind: "unknown_result", dispatched: true, uncertain: true,
-            error: "Paseo 命令已派发但连接中断，结果未知（未切 SSH 重跑）" };
+            error: "Paseo 命令已派发但连接中断，结果未知（未切通道重跑）" };
         }
-        // Pre-dispatch connect/terminal failure: fall through to SSH.
+        // Pre-dispatch connect/terminal failure: fall through to the alternate channel.
         if (channel.alternate) return runEngine(channel.alternate.kind, channel.alternate.row);
         return { ok: false, error_kind: "transport", error: String((error && error.message) || error).slice(0, 300) };
       }
@@ -12572,10 +12576,10 @@ export class MeshRoom {
     return { ok: false, error_kind: "transport", error: "Paseo 通道连接或创建终端失败" };
   }
   // ---------- cloud agent: tool execution over the cloud channels ----------
-  // One tool call against the run's peer. SSH peers go through the
-  // ssh-engine (exec + SFTP), Paseo peers through the held engine
-  // client (terminal-marker exec + protocol fs) — the same primitives
-  // the /exec path, the terminal page and the files page already use.
+  // One tool call against the run's peer. Kettu/SSH peers go through
+  // kettu-engine/ssh-engine (exec + file transfer), Paseo peers through
+  // the held engine client (terminal-marker exec + protocol fs) — the same
+  // primitives the /exec path, the terminal page and the files page use.
   // Returns the result envelope; throws are classified by the caller.
   async agentExecTool(run, toolName, args, settings = null, mcpBinding = null) {
     const env = this.env;
@@ -12627,10 +12631,10 @@ export class MeshRoom {
       return this.agentExecCommandOnPeer(peerId, command, timeoutS, run.id + "-" + uid("e"));
     }
     if (toolName === "list_dir" || toolName === "read_file" || toolName === "write_file") {
-      // Coarse channel choice at file-tool open: Paseo first, SSH when
-      // Paseo is known offline/backoff or cannot be opened. Read-only
-      // listing/reading may switch once at the open stage; write_file
-      // never replays after a write attempt.
+      // Coarse channel choice at file-tool open: Paseo first, then Kettu,
+      // then SSH when earlier channels are known offline/backoff or cannot
+      // be opened. Read-only listing/reading may switch once at the open
+      // stage; write_file never replays after a write attempt.
       const channel = await this.openPeerChannel(peerId, { connectTimeoutMs: 30000 });
       if (!channel) return { ok: false, error_kind: "transport", error: "该 peer 不是云端直连 peer，云端 Agent 没有可用通道" };
       let sshContext = null;
@@ -13317,12 +13321,12 @@ export class MeshRoom {
       throw error;
     }
     const srcCloud = await this.peerChannelRows(srcPeer.serverId);
-    if (!srcCloud.paseo && !srcCloud.ssh) return { error: { ok: false, error_kind: "unsupported", error: "@" + srcPeer.atName + " 不是云端直连 peer，跨 peer 复制不可用" } };
+    if (!srcCloud.paseo && !srcCloud.kettu && !srcCloud.ssh) return { error: { ok: false, error_kind: "unsupported", error: "@" + srcPeer.atName + " 不是云端直连 peer，跨 peer 复制不可用" } };
     if (!srcPeer.online) return { error: { ok: false, error_kind: "peer_offline", error: "@" + srcPeer.atName + " 当前离线，无法读取源文件" } };
     const srcChannel = await this.openPeerChannel(srcPeer.serverId, { connectTimeoutMs: 30000 });
     if (!srcChannel || (srcChannel.kind === "paseo" && !srcChannel.client)) {
       const error = srcChannel?.knownOffline
-        ? "Paseo 通道当前离线，且没有可用的 SSH 通道"
+        ? "Paseo 通道当前离线，且没有可用的 Kettu/SSH 通道"
         : String((srcChannel?.error && srcChannel.error.message) || srcChannel?.error || "源 peer 通道连接失败").slice(0, 300);
       return { error: { ok: false, error_kind: "transport", error: error } };
     }
@@ -13356,13 +13360,13 @@ export class MeshRoom {
       const tCloud = await this.peerChannelRows(tp.serverId);
       let destAbs = destRaw;
       let preFail = "";
-      if (!tCloud.paseo && !tCloud.ssh) preFail = "目标不是云端直连 peer，跨 peer 复制不可用";
+      if (!tCloud.paseo && !tCloud.kettu && !tCloud.ssh) preFail = "目标不是云端直连 peer，跨 peer 复制不可用";
       else if (!tp.online) preFail = "@" + tp.atName + " 当前离线，无法接收复制";
       else {
         const tChannel = await this.openPeerChannel(tp.serverId, { connectTimeoutMs: 30000 });
         if (!tChannel || (tChannel.kind === "paseo" && !tChannel.client)) {
           preFail = tChannel?.knownOffline
-            ? "Paseo 通道当前离线，且没有可用的 SSH 通道"
+            ? "Paseo 通道当前离线，且没有可用的 Kettu/SSH 通道"
             : String((tChannel?.error && tChannel.error.message) || tChannel?.error || "目标 peer 通道连接失败").slice(0, 300);
         } else {
           const th = await this.xcopyPeerHome(tp.serverId).catch(() => ({ home: "", sep: "/" }));
@@ -14577,7 +14581,7 @@ export class MeshRoom {
       else if (channel.client) run = this.runPaseoTask(channel.row, payload || {}, channel.client);
       else {
         const error = channel.knownOffline
-          ? "Paseo 通道当前离线，且没有可用的 SSH 通道"
+          ? "Paseo 通道当前离线，且没有可用的 Kettu/SSH 通道"
           : String((channel.error && channel.error.message) || channel.error || "Paseo 通道连接失败").slice(0, 300);
         run = taskId ? applyAdapterResult(this.env, { taskId, status: "failed", error }).catch(() => {}) : Promise.resolve();
       }
@@ -15530,7 +15534,7 @@ export class MeshRoom {
         }
       };
       // New terminal: choose Paseo only when it is usable at open time.
-      // A failed Paseo open may start a fresh SSH terminal; an existing
+      // A failed Paseo open may start a fresh Kettu/SSH terminal; an existing
       // Paseo terminal is never migrated by this path.
       if (paseoRow && !this.paseoKnownUnavailable(peerId)) {
         try {
@@ -15842,7 +15846,7 @@ export class MeshRoom {
       }
       if (sourceChannel && sourceChannel.kind === "paseo" && !sourceChannel.client) {
         return fail(sourceChannel.knownOffline
-          ? "Paseo 通道当前离线，且没有可用的 SSH 通道"
+          ? "Paseo 通道当前离线，且没有可用的 Kettu/SSH 通道"
           : String((sourceChannel.error && sourceChannel.error.message) || sourceChannel.error || "Paseo 通道连接失败").slice(0, 300));
       }
       if (sourceChannel && (sourceChannel.kind === "ssh" || sourceChannel.kind === "kettu")) {
@@ -18125,7 +18129,7 @@ const workerRoutes = {
             enabled: settings.previewHashEnabled,
             leaseDays: settings.previewHashAutoLeaseDays,
             preempt: settings.previewHashAutoPreempt,
-            cfConfigured: !!(await getPreviewCfConfig(env, settings)).token,
+            cfConfigured: (await getPreviewCfConfig(env, settings)).view.configured,
           },
           ...tunnelCapability(peer),
         });
@@ -18134,6 +18138,9 @@ const workerRoutes = {
         const rawBody = await request.json().catch(() => null);
         const item = peerServiceInput(rawBody);
         if (!item) return json({ error: "invalid_service" }, 400);
+        if (typeof rawBody?.previewHashNew === "string" && rawBody.previewHashNew.trim() && !normalizePreviewHash(rawBody.previewHashNew)) {
+          return json({ error: "invalid_preview_hash" }, 400);
+        }
         const created = now();
         const settings = await getSvcSettings(env);
         const resolved = resolveSvcVisibility(item, peer, settings);
@@ -18151,6 +18158,9 @@ const workerRoutes = {
         const rawBody = await request.json().catch(() => null);
         const item = peerServiceInput(rawBody);
         if (!oldName || oldName.length > 64 || !item) return json({ error: "invalid_service" }, 400);
+        if (typeof rawBody?.previewHashNew === "string" && rawBody.previewHashNew.trim() && !normalizePreviewHash(rawBody.previewHashNew)) {
+          return json({ error: "invalid_preview_hash" }, 400);
+        }
         const current = await qFirst(env, "SELECT name, port, path, created, is_public AS isPublic, visibility, allowed_domains FROM peer_services WHERE peer_id = ? AND name = ?", peerId, oldName);
         if (!current) return json({ error: "service_not_found" }, 404);
         if (item.name !== oldName && await qFirst(env, "SELECT name FROM peer_services WHERE peer_id = ? AND name = ?", peerId, item.name)) {

@@ -2013,8 +2013,8 @@
                 <p>编辑面板各通道卡里点「查看凭证」直接显示并可复制：SSH 密码 / 私钥、Paseo 配对链接、Kettu 连接凭证（配对链接一次性已消耗），经登录会话 HTTPS 传输，不落缓存。</p>
               </details>
               <details class="faq-item">
-                <summary><span class="faq-q-wrap"><span class="faq-idx">Q08</span><span>通过 SSH 接入的设备如何访问服务？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
-                <p>SSH 设备与 Paseo 设备入口一致：子路径、服务子域、预览 hash 三种打开方式，外加自身 IP:端口直连，共四种入口；底层由 Worker 直连转发。</p>
+                <summary><span class="faq-q-wrap"><span class="faq-idx">Q08</span><span>通过不同通道接入的设备如何访问服务？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>
+                <p>SSH、Kettu 与 Paseo 设备入口一致：子路径、服务子域、预览 hash 三种打开方式；Paseo 走 daemon 隧道，Kettu 经 core:forward 转发到回环端口（内网服务免公网映射），SSH 由 Worker 直连转发（服务端口需公网可达），SSH 设备另可直连自身 IP:端口。</p>
               </details>
               <details class="faq-item">
                 <summary><span class="faq-q-wrap"><span class="faq-idx">Q09</span><span>文件传输完成怎么知道？</span></span><span class="faq-plus" aria-hidden="true">+</span></summary>

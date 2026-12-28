@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import i18n from "@/lib/i18n";
 import { useSearchParams } from "react-router-dom";
 import { Block, Button, Flexbox, Input, Text } from "@lobehub/ui";
 import { RotateCw } from "lucide-react";
@@ -10,8 +9,10 @@ import { RunStatusBadge } from "@/components/run-status-badge";
 import type { Mesh } from "@/hooks/use-mesh";
 import { usePageActive, usePagePolling } from "@/hooks/use-page-active";
 import { useResource } from "@/hooks/use-resource";
-import { LIVE_RUNS, plainTitle, runState, runTokenUsage, type Run } from "@/lib/runs";
+import { elapsed, LIVE_RUNS, liveElapsed, plainTitle, runState, runTokenUsage, type Run } from "@/lib/runs";
 import { peerName, RunDetail } from "@/components/run-detail";
+
+const RUNS_MAX_LIMIT = 100;
 
 export default function RunsPage({ mesh }: { mesh: Mesh }) {
   const { t } = useTranslation();
@@ -21,7 +22,8 @@ export default function RunsPage({ mesh }: { mesh: Mesh }) {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
-  const resource = useResource<{ runs: Run[] }>("/api/agent-runs?limit=50&brief=1");
+  const [limit, setLimit] = useState(50);
+  const resource = useResource<{ runs: Run[] }>(`/api/agent-runs?limit=${limit}&brief=1`);
   const reload = resource.reload;
   const { subscribe, generation } = mesh;
   const lastGeneration = useRef(generation);
@@ -42,11 +44,21 @@ export default function RunsPage({ mesh }: { mesh: Mesh }) {
   usePagePolling(reload, 12000);
 
   const runs = resource.data?.runs ?? [];
+  const hasLive = runs.some((run) => LIVE_RUNS.includes(run.status));
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active || !hasLive) return;
+    setNowTs(Date.now());
+    const timer = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active, hasLive]);
+
   const states = [...new Set(runs.map((run) => run.status))];
   const needle = search.trim().toLowerCase();
   const filtered = runs.filter((run) => (!status || (status === "live" ? LIVE_RUNS.includes(run.status) : status === run.status))
-    && (!needle || `${run.instruction} ${run.model} ${run.id}`.toLowerCase().includes(needle)));
+    && (!needle || `${run.instruction} ${run.model} ${run.id} ${run.peerAt} ${peerName(run.peerAt)}`.toLowerCase().includes(needle)));
   const displayed = Math.min(page, Math.max(0, Math.ceil(filtered.length / 15) - 1));
+  const canLoadMore = runs.length >= limit && limit < RUNS_MAX_LIMIT;
 
   return (
     <Flexbox gap={12} className="mesh-page-pad">
@@ -67,13 +79,21 @@ export default function RunsPage({ mesh }: { mesh: Mesh }) {
                 <Text type="secondary" fontSize={12}>{timestamp(run.created)}</Text>
               </Flexbox>
               <Text fontSize={14} ellipsis={{ rows: 2 }} title={run.instruction}>{plainTitle(run.instruction) || t("（无指令）")}</Text>
-              <Text type="secondary" fontSize={12}>{t("{{step}} 步", { step: run.stepNo || 0 })} · {runTokenUsage(run)}</Text>
+              <Text type="secondary" fontSize={12}>{t("{{step}} 步", { step: run.stepNo || 0 })} · {elapsed(liveElapsed(run, nowTs))} · {runTokenUsage(run)}</Text>
             </Flexbox>
             <Button htmlType="button" variant="outline" size="small" onClick={() => setQuery({ run: run.id })}>{t("详情")}</Button>
           </Flexbox>
         </Block>
       ))}
-      <Pager page={displayed} count={filtered.length} size={15} onPage={setPage} />
+      <Flexbox horizontal align="center" justify="space-between" gap={8} style={{ flexWrap: "wrap" }}>
+        <Pager page={displayed} count={filtered.length} size={15} onPage={setPage} />
+        {canLoadMore && (
+          <Button htmlType="button" variant="outline" size="small" loading={resource.refreshing}
+            onClick={() => setLimit((current) => Math.min(RUNS_MAX_LIMIT, current + 50))}>
+            {t("加载更多")}
+          </Button>
+        )}
+      </Flexbox>
       {selected && <RunDetail key={selected} id={selected} subscribe={subscribe} onClose={() => setQuery({})} onChange={reload} />}
     </Flexbox>
   );
