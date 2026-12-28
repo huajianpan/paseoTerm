@@ -1,45 +1,45 @@
 # PaseoTerm
 
-[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
+[簡體中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
-**一句指令，多機並行。** PaseoTerm 是部署在 Cloudflare 上的多裝置控制台：把電腦、伺服器、NAS、手機（Termux）透過 Paseo、Kettu 或 SSH 接入同一個 Web 介面，在群聊裡讓雲端 Agent 統一調度，也能直接用網頁終端、檔案管理、服務穿透與監控。介面語言：簡中/繁中/英/日/韓/法/德/俄。
+**一句話，多台機器並行幹活。** PaseoTerm 是跑在 Cloudflare 上的多設備控制台：把電腦、伺服器、NAS、手機等設備接入同一個 Web 介面，在群聊裡指揮雲端 Agent 跨設備執行任務，也可直接用網頁終端、檔案、服務轉發與監控。介面支援簡繁中文、英文、日文、韓文、法文、德文、俄文。
 
-## 功能
-- 群聊扇出：`@裝置名`、`@group:分組`、`@all` 指定目標，雲端拆解分發、逐台執行、彙總回覆。
-- 雲端 Agent：OpenAI 相容端點自配模型；規劃/詢問/自動/全權四種模式，高危命令硬攔截與人工審批。
-- termBot：全螢幕終端側邊助手；除讀取/輸入當前終端外，還能用檔案、服務連結、快捷項、定時任務工具（只作用於當前裝置，定時任務只能建當前裝置、執行時自動換通的通道）。
-- 命令提示：750 命令、5 萬+ 參數，整行+參數級提示，Alt+數字直選，自訂集合可樹形/JSON/AI 編輯。
-- 三通道：同一裝置可同時配 Paseo+Kettu+SSH，優先級 P>K>S、不可用整輪換通道，超時不重跑；線上點顯示 P/K/S 組合。終端頁籤序號在存活/停放/已結束三種狀態下穩定不重複，對已結束頁籤輸入會原地重啟、序號不變。
-- 終端、跨機檔案、服務穿透（`/svc/<機器>/<埠>` 或服務子域）、監控、運行記錄、定時任務。
+## 核心能力
+
+- **群聊 Agent**：`@设备` / `@分组` / `@all` 指定目標，雲端 Agent 分解指令、按設備扇出執行並彙總；自備 OpenAI 相容端點與模型，權限模式與審批、硬攔截齊全。
+- **終端**：多設備網頁終端，命令提示、快捷项、稳定编号标签；termBot 在終端旁协助，可读写当前设备檔案、查服务、调用快捷项与建定时任务。
+- **檔案**：多設備目錄樹、預覽編輯、跨機傳輸，複製/剪下/貼上快捷鍵與傳輸記錄、桌面通知。
+- **服務轉發**：設備上的 Web 服務經子路徑、服務子網域、預覽 hash 三種入口開啟，公開/私密可控。
+- **維運**：設備監控與告警、定時任務（通道不通自動換通的通道）、執行稽核、設定備份。
+
+## 三通道
+
+同一設備可同時接入 Paseo、Kettu、SSH，優先級 P>K>S，整輪走一條通道、逾時不重跑，在線點以 P/K/S 組合顯示。
+
+| 通道 | 接入方式 | 特點 |
+| --- | --- | --- |
+| Paseo | 貼上配對連結 | 中继穿透，終端/檔案/服务隧道 |
+| Kettu | `kettu pair -y` 產生連結後立即貼上（約 5 分鐘有效） | 中繼/直連，官方中繼需平台側登入同一帳號 |
+| SSH | 主機、連接埠、使用者與密碼/私鑰 | 直连，服務轉發需服务端口公网可达 |
 
 ## 架構
+
 ```text
-瀏覽器/PWA → Cloudflare Worker + Durable Object（雲端 Agent）→ Paseo / Kettu relay / SSH → 裝置
-                                        └→ D1（裝置、會話、記錄）
+瀏覽器 / PWA → Cloudflare Worker + Durable Object（雲端 Agent）→ Paseo / Kettu / SSH → 设备
+                                          └→ D1（設備、會話與記錄）
 ```
 
-## 快速部署
-前置：Cloudflare 帳號；本地 Python 3+requests、Node.js 22+。Paseo 服務隧道需 daemon ≥ 0.17.6，舊版僅 legacy-e2ee（無隧道）；新版 daemon 可能要求 Node ≥ 22.16，以官方說明為準。
-1. Cloudflare 建立 API Token（Workers Scripts Edit、D1 Edit、Account Settings Read），記下 Account ID。Token 只放環境變數。
-2. 一鍵部署：
-```bash
-CF_ACCOUNT_ID='<Account ID>' CF_API_TOKEN='<API Token>' python3 deploy/deploy.py
-```
-腳本自動建 D1 `paseo-mesh-db`、生成 `.mesh-token`/`.ssh-master-key`（務必備份，更新部署保留）、上傳 Worker 並自檢。文字變數一律 plain_text 綁定。
-3. 開部署輸出的地址，用 `.mesh-token` 登入；「設定 → Agent」配模型端點。
+## 部署概覽
 
-給 AI 的部署提示詞：見簡中 README「給 AI 的一鍵部署提示詞」一節，整段複製即可。
+完整部署分兩部分：**Worker 是平台主體**（API、Agent、隧道、前端），**Pages 是前門**（提供平台主網域與預覽 hash 入口）。只部署 Worker 也能用，少 hash 入口。
 
-## 新增裝置
-- Paseo：裝置上啟動 daemon 生成配對連結（等同全權憑證，勿公開），平台「新增裝置」貼上儲存。
-- SSH：填主機/埠/使用者與密碼或私鑰，可先測試連接。
-- Kettu：裝置上裝 daemon 後執行 `kettu pair -y`，立即貼上配對連結（約 5 分鐘有效）；走官方中繼還需在平台側登入同一 Kettu 帳號。
-- 多通道：編輯裝置時 Paseo/Kettu/SSH 三段任意組合，缺哪條補哪條。
+1. 準備 Cloudflare 帳號，本機裝 Python 3（含 requests）与 Node.js 22+。
+2. 部署 Worker：`CF_ACCOUNT_ID='<帳號ID>' CF_API_TOKEN='<權杖>' python3 deploy/deploy.py`（脚本建 D1、生成登录權杖与密钥檔案、上传并自检；權杖与密钥檔案妥善备份）。
+3. 部署 Pages 前門並綁定 Worker，在系統設定填平台主網域。
+4. 打开控制台，用部署生成的權杖登录，配置模型端点，添加设备即可。
 
-## FAQ
-- 群聊排隊：查模型端點與額度、運行記錄失敗原因。
-- 裝置離線：查 daemon/relay 或 SSH 埠映射；新增後平台立即探測。
-- 服務子域：需配域名池與通配 DNS。SSH 裝置同享子路徑/子域/預覽 hash 三入口（Worker 直連主機轉發，服務埠須公網可達）；Paseo/Kettu 則隧道到本機迴環。
+細節以控制台內說明與 [Agent 手冊](skills/mesh-platform/SKILL.md) 為準。
 
 ## 授權
-[AGPL-3.0](LICENSE)：https://www.gnu.org/licenses/agpl-3.0.txt
+
+[AGPL-3.0](LICENSE)
