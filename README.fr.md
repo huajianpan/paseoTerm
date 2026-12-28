@@ -14,12 +14,12 @@
 
 ## Triple canal
 
-Un appareil peut combiner Paseo, Kettu et SSH ; priorité P>K>S, un canal par exécution, pas de réexécution après délai, présence en P/K/S.
+Un appareil peut combiner Paseo, Kettu et SSH ; priorité P>K>S, un canal par exécution, pas de réexécution après délai, présence en P/K/S. Les trois canaux offrent les mêmes capacités (terminal/fichiers/transfert de services) ; ils ne diffèrent que par la connexion et les prérequis réseau.
 
-| Canal | Connexion | Notes |
+| Canal | Connexion | Prérequis réseau |
 | --- | --- | --- |
-| Paseo | Coller le lien d'appairage | Relais, tunnel terminal/fichiers/services |
-| Kettu | `kettu pair -y` puis coller aussitôt (~5 min) | Relais/direct ; relais officiel : même compte connecté côté plateforme |
+| Paseo | Coller le lien d'appairage | Relais ; fonctionne derrière un NAT |
+| Kettu | `kettu pair -y` puis coller aussitôt (~5 min) | Relais ; fonctionne derrière un NAT ; relais officiel : même compte connecté côté plateforme |
 | SSH | Hôte, port, utilisateur, mot de passe/clé | Direct ; transfert de service : port publiquement joignable requis |
 
 ## Architecture

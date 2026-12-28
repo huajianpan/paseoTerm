@@ -14,12 +14,12 @@
 
 ## Triple channel
 
-One device can combine Paseo, Kettu, and SSH; priority P>K>S, one channel per run, timeouts never re-run, presence shown as P/K/S.
+One device can combine Paseo, Kettu, and SSH; priority P>K>S, one channel per run, timeouts never re-run, presence shown as P/K/S. All three channels offer the same capabilities (terminal/files/service forwarding); they differ only in how you connect and the network prerequisites.
 
-| Channel | Connect | Notes |
+| Channel | Connect | Network prerequisite |
 | --- | --- | --- |
-| Paseo | Paste pairing link | Relay traversal; terminal/files/service tunnel |
-| Kettu | Run `kettu pair -y`, paste link immediately (~5 min) | Relay/direct; official relay needs the same account signed in on the platform |
+| Paseo | Paste pairing link | Relay traversal; works behind NAT |
+| Kettu | Run `kettu pair -y`, paste link immediately (~5 min) | Relay traversal; works behind NAT; official relay needs the same account signed in on the platform |
 | SSH | Host, port, user, password/key | Direct; service forwarding needs the service port publicly reachable |
 
 ## Architecture
