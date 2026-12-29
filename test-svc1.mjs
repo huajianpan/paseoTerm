@@ -49,7 +49,7 @@ check("forward: peer beats global",
   && resolveSvcForward({ svc_forward: "inherit" }, on) === true
   && resolveSvcForward({}, off) === false);
 
-const { parseSvcPorts, parseSvcHttp, svcHttpCmdPosix, svcHttpCmdWin } = _svcPortsForTests;
+const { parseSvcPorts, parseSvcHttp, svcHttpCmdPosix, svcHttpCmdWin, SVC_PORTS_CMD_POSIX } = _svcPortsForTests;
 const ssOut = "__SVC_PORTS_BEGIN__\nLISTEN 0 4096 127.0.0.1:6080 0.0.0.0:* users:((\"websockify\",pid=11,fd=3))\nLISTEN 0 511 0.0.0.0:3000 0.0.0.0:* users:((\"node\",pid=12,fd=4))\nLISTEN 0 4096 [::]:22 [::]:* users:((\"sshd\",pid=13,fd=5))\n__SVC_PORTS_END__";
 const ssParsed = parseSvcPorts(ssOut, false);
 check("ss parse", ssParsed.length === 3 && ssParsed[0].port === 22 && ssParsed[1].process === "node" && ssParsed[2].port === 6080, ssParsed);
@@ -57,12 +57,22 @@ const nsParsed = parseSvcPorts("tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN 1234/sshd\nt
 check("netstat parse", nsParsed.length === 2 && nsParsed[1].process === "redis-server", nsParsed);
 const winParsed = parseSvcPorts("  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1100\n  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       2200\n  TCP    127.0.0.1:9000         127.0.0.1:51000        ESTABLISHED     2200", true);
 check("windows parse", winParsed.length === 2 && winParsed[1].port === 8080 && winParsed[1].process === "PID 2200", winParsed);
+const winNamed = parseSvcPorts("  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       2200\n\"node.exe\",\"2200\",\"Console\",\"1\",\"50,000 K\"", true);
+check("windows tasklist name", winNamed.length === 1 && winNamed[0].process === "node", winNamed);
+const lsofParsed = parseSvcPorts("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnginx 123 root 6u IPv4 0x1 0t0 TCP *:80 (LISTEN)\nnode 456 user 20u IPv6 0x2 0t0 TCP [::1]:3001 (LISTEN)\nsshd 789 root 3u IPv4 0x3 0t0 TCP 127.0.0.1:22 (LISTEN)", false);
+check("lsof parse", lsofParsed.length === 3 && lsofParsed[0].process === "sshd" && lsofParsed[1].process === "nginx" && lsofParsed[2].process === "node", lsofParsed);
+const merged = parseSvcPorts("LISTEN 0 511 0.0.0.0:80 0.0.0.0:*\nnginx 123 root 6u IPv4 0x1 0t0 TCP *:80 (LISTEN)", false);
+check("ss blank + lsof name merge", merged.length === 1 && merged[0].process === "nginx", merged);
 const httpMap = parseSvcHttp("__SVC_HTTP_BEGIN\n6080 http 200\n6767 http 404\n8443 https 200\n5901 tcp -\n__SVC_HTTP_END");
 check("svc http parse", !!httpMap && httpMap.get(6080)?.kind === "http" && httpMap.get(6080)?.detail === "200"
   && httpMap.get(6767)?.detail === "404" && httpMap.get(8443)?.kind === "https" && httpMap.get(5901)?.kind === "tcp", httpMap && [...httpMap.entries()]);
 check("svc http parse: markerless output still parses, garbage yields null", parseSvcHttp("6080 http 200")?.get(6080)?.kind === "http" && parseSvcHttp("no results here") === null);
 check("svc http commands carry markers and ports", svcHttpCmdPosix([6080, 6767]).includes("__SVC_HTTP") && svcHttpCmdPosix([6080, 6767]).includes("6080")
   && svcHttpCmdWin([6080]).includes("powershell") && svcHttpCmdWin([6080]).includes("6080"));
+// sudo on a TTY can hang in PAM despite -n and swallow the exec
+// done-marker; it may only run under timeout with stdin closed.
+check("svc ports sudo/lsof only under timeout", SVC_PORTS_CMD_POSIX.includes("timeout 3 sudo -n ss -tlnp </dev/null")
+  && SVC_PORTS_CMD_POSIX.includes("timeout 5 lsof") && !/(^|[(;]\s*)sudo /.test(SVC_PORTS_CMD_POSIX));
 
 const peerId = SEED_PEERS[0].server_id;
 const putSettings = await call("/api/services/settings", { method: "PUT", token: "test-token-123", body: { autoForward: false, autoPublic: false } });

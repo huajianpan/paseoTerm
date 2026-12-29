@@ -14,13 +14,15 @@ export function PageHeading({ title, children, compact }: { title: string; child
   );
 }
 
-export function Feedback({ error, message, onClose, inline = false, closable = true, placement, style }: {
+export function Feedback({ error, message, onClose, inline = false, closable = true, placement, style, toastId }: {
   error?: string; message?: UiMessage; onClose?: () => void;
   // Toast 位置；缺省跟随全局 ToastHost（右上角），终端页传 "top" 中上方。
   placement?: ToastPosition;
   // inline 外层容器样式（padding/边框等）必须传这里，不要在外面再包一层
   // div：提示关闭后 Feedback 返回 null，外部容器会残留成空白条占布局。
   style?: CSSProperties;
+  // 稳定 toast id：进度类提示同 id 刷新同一条悬浮提示，不堆叠、不占布局
+  toastId?: string;
   // inline 仅用于常驻状态（加载中、资源加载失败、表单/弹窗内上下文错误）；
   // 一次性操作结果默认走 Toast 浮层，不占布局流（用户 2026-12-24）。
   inline?: boolean;
@@ -51,14 +53,14 @@ export function Feedback({ error, message, onClose, inline = false, closable = t
       className: "mesh-toast",
       placement,
       // 相同文案多处引用时刷新同一条，而不是堆叠副本
-      id: `mesh-feedback-${placement || "default"}-${error ? "error" : "info"}-${text}`,
+      id: toastId || `mesh-feedback-${placement || "default"}-${error ? "error" : "info"}-${text}`,
       onClose: () => {
         toasted.current = {};
         onCloseRef.current?.();
       },
     };
     if (error) toast.error(options); else toast.info(options);
-  }, [error, inline, message, placement, text]);
+  }, [error, inline, message, placement, text, toastId]);
   if (inline) {
     if (!text || dismissed === text) return null;
     const close = () => { setDismissed(text); onClose?.(); };

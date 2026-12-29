@@ -64,5 +64,29 @@ export function useDirectories({ send, subscribe, waitReady }: Mesh) {
 
   const isLoading = useCallback((peerId: string, path: string) => !!path && loadingKeys.has(directoryKey(peerId, path)), [loadingKeys]);
 
-  return { cache, load, home, isLoading };
+  // 乐观移除（删除非阻塞）：先从父目录缓存摘掉条目并丢弃其子目录缓存，
+  // 后台删除失败时由调用方 refresh 恢复真实列表。
+  const evictEntries = useCallback((peerId: string, paths: string[]) => {
+    if (!paths.length) return;
+    const drop = (record: Record<string, Directory>) => {
+      const next = { ...record };
+      for (const path of paths) {
+        const sep = path.includes("\\") && !path.startsWith("/") ? "\\" : "/";
+        const idx = path.lastIndexOf(sep);
+        const parent = idx > 0 ? path.slice(0, idx) : sep;
+        const name = path.slice(idx + 1);
+        const parentKey = directoryKey(peerId, parent);
+        if (next[parentKey]) next[parentKey] = { ...next[parentKey], entries: next[parentKey].entries.filter((entry) => entry.name !== name) };
+        for (const key of Object.keys(next)) {
+          const dir = next[key];
+          if (dir.path === path || dir.path.startsWith(path + sep)) delete next[key];
+        }
+      }
+      return next;
+    };
+    directories.current = new Map(Object.entries(drop(Object.fromEntries(directories.current))));
+    setCache((previous) => drop(previous));
+  }, []);
+
+  return { cache, load, home, isLoading, evictEntries };
 }

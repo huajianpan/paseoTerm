@@ -74,8 +74,8 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
 
   useEffect(() => { if (activeIndex >= 0) setPage(Math.floor(activeIndex / pageSize)); }, [activeIndex]);
 
-  /* 标签口径（用户 2026-12-23）：服务端会话为准，进终端页拉全部未结束
-     会话补齐标签（含已停放），与聊天「添加已连接终端」同一数据源。 */
+  /* 标签口径（用户 2026-12-23/29）：服务端会话为准，进终端页拉全部
+     会话补齐标签（实时+已停放，已结束保留）；群聊选择器只显示实时。 */
   const syncFromServer = terminals.syncFromServer;
   useEffect(() => {
     if (!visible) return;
@@ -135,33 +135,48 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
   async function pasteFilesToTerminal(session: TermSession, files: File[], currentCwd: string): Promise<string[]> {
     const peer = peers.find((item) => item.serverId === session.peerId);
     const isWin = peerPlatform(peer) === "windows";
-    const targetDir = currentCwd || session.cwd || peer?.fsHome || (isWin ? "" : "/tmp");
-    if (!targetDir) {
-      setError(t("无法确定目标上传目录"));
-      return [];
-    }
-    const sep = separator(peer, targetDir);
+    const sep = separator(peer, peer?.fsHome || (isWin ? "C:\\" : "/"));
+    // 落点必须在终端当前工作目录内（<cwd>/.paseo_term/upload_files）：
+    // Claude Code 开了 permissions.blockReadsOutsideWorkingDirectories 时，
+    // 工作目录外的图片路径 bracketed paste 只会回退成路径文本、不识别
+    // [Image]（2026-12-29 本机 Claude 2.1.330 实测：目录内 [Image#1]、
+    // 目录外路径文本）；Read 工具同样读不了目录外文件。cwd 未知时才走
+    // 设备默认上传目录，cwd 落点上传失败（只读/不存在）也回退默认目录。
+    const cwd = (currentCwd || session.cwd || "").trim();
+    const destDir = cwd ? joinPath(joinPath(cwd, ".paseo_term", sep), "upload_files", sep) : "";
+    const displayDir = destDir || "~/.paseo_term/upload_files";
     const uploadedPaths: string[] = [];
+    const failures: string[] = [];
     setError("");
     for (const file of files) {
-      setMessage(uiMessage("正在上传 {{name}} 到 {{dir}}…", { name: file.name, dir: targetDir }));
+      setMessage(uiMessage("正在上传 {{name}} 到 {{dir}}…", { name: file.name, dir: displayDir }));
       try {
-        const answer = await uploadFile(mesh, file, [session.peerId], {
-          destination: { destDirs: { [session.peerId]: targetDir } },
-          progress: (sent) => setMessage(uiMessage("正在上传 {{name}}（{{percent}}%）…", { name: file.name, percent: file.size ? Math.floor((sent / file.size) * 100) : 100 })),
+        const progress = (sent: number) => setMessage(uiMessage("正在上传 {{name}}（{{percent}}%）…", { name: file.name, percent: file.size ? Math.floor((sent / file.size) * 100) : 100 }));
+        let answer = await uploadFile(mesh, file, [session.peerId], {
+          ...(destDir ? { destination: { destDirs: { [session.peerId]: destDir } } } : {}),
+          progress,
         });
-        const result = answer[session.peerId];
+        let result = answer[session.peerId];
+        let landedDir = destDir;
+        if (result?.status !== "done" && destDir) {
+          answer = await uploadFile(mesh, file, [session.peerId], { progress });
+          result = answer[session.peerId];
+          landedDir = "";
+        }
         if (result?.status !== "done") throw new Error(result?.error || t("上传未完成"));
-        const remotePath = result.path || joinPath(targetDir, file.name, sep);
+        const fallbackDir = landedDir || (peer?.fsHome ? joinPath(joinPath(peer.fsHome, ".paseo_term", sep), "upload_files", sep) : "");
+        const remotePath = result.path || (fallbackDir ? joinPath(fallbackDir, file.name, sep) : "");
+        if (!remotePath) throw new Error(t("无法确定目标上传目录"));
         uploadedPaths.push(remotePath);
       } catch (failure) {
-        setError(errorMessage(failure));
-        setMessage("");
-        break;
+        failures.push(`${file.name}: ${errorMessage(failure)}`);
       }
     }
+    if (failures.length) setError(failures.join("；"));
     if (uploadedPaths.length) {
       setMessage(uiMessage("已上传并插入路径：{{path}}", { path: uploadedPaths.join(", ") }));
+    } else {
+      setMessage("");
     }
     return uploadedPaths;
   }
@@ -224,8 +239,9 @@ export default function TerminalPage({ mesh, peers }: { mesh: Mesh; peers: Peer[
           </DropdownMenu>
         </Flexbox>
       </PageHeading>
-      <Feedback inline message={typeof message === "object" && message.key.startsWith("正在上传") ? message : peers.length ? undefined : uiMessage("暂无设备。在设置中添加设备后即可打开终端。")} />
-      <Feedback placement="top" error={error} message={typeof message === "object" && message.key.startsWith("正在上传") ? undefined : message} />
+      {!peers.length && <Feedback inline message={uiMessage("暂无设备。在设置中添加设备后即可打开终端。")} />}
+      {/* 上传进度悬浮 Toast 同 id 刷新，不占布局流（用户 2026-12-29） */}
+      <Feedback placement="top" toastId="mesh-terminal-upload" error={error} message={message} />
       {servicesPeer && (
         <Modal open onCancel={() => setServicesPeerId("")} title={`${t("服务")} · @${servicesPeer.atName}`} footer={null} width="min(56rem, 94vw)">
           <div style={{ maxHeight: "72vh", overflowY: "auto" }}><DeviceServices key={servicesPeer.serverId} peer={servicesPeer} /></div>

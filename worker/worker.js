@@ -914,17 +914,17 @@ CREATE INDEX IF NOT EXISTS idx_d1keep_approval_age ON batch_approval_decisions(d
 // those are secrets held by the parent conversation/adapters).
 export const SEED_PEERS = [
   {
-    server_id: "srv_yQkgP0HbFzXl", name: "muse", at_name: "muse", relay: "relay.paseo.sh:443",
+    server_id: "srv_demo_muse", name: "muse", at_name: "muse", relay: "relay.paseo.sh:443",
     groups: ["core"],
     note: "本机 (hub); muse unavailable (MSP fingerprint mismatch)",
   },
   {
-    server_id: "srv_o8CtnstfictY", name: "A", at_name: "a", relay: "paseo.351152.xyz:443",
+    server_id: "srv_demo_a", name: "A", at_name: "a", relay: "paseo.351152.xyz:443",
     groups: [],
     note: "custom relay; native host registration unsupported_capability (old daemon, upgrade pending)",
   },
   {
-    server_id: "srv_iKia7rXG1fnD", name: "B", at_name: "b", relay: "relay.paseo.sh:443",
+    server_id: "srv_demo_b", name: "B", at_name: "b", relay: "relay.paseo.sh:443",
     groups: ["core"],
     note: "native host registration online; target commands and authentication are checked on the peer when needed",
   },
@@ -2519,8 +2519,20 @@ export const _svcForTests = { resolveSvcVisibility, resolveSvcForward };
 // The markers are assembled through a shell variable on purpose:
 // the exec channel echoes the command line, and a literal marker in
 // the command text would make the parser slice out only the echo.
-const SVC_PORTS_CMD_POSIX = "M=__SVC_PORTS; echo ${M}_BEGIN; (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || netstat -an 2>/dev/null); echo ${M}_END";
-const SVC_PORTS_CMD_WIN = "netstat -ano -p TCP";
+// Process names: ss/netstat -p only names processes the daemon user
+// owns (root-owned sshd/nginx stay blank for a non-root daemon, and
+// macOS netstat has no process column at all), so also try passwordless
+// sudo ss and always merge lsof (the only source on macOS). Windows
+// netstat gives PIDs only; tasklist maps them to image names.
+// sudo/lsof run ONLY under `timeout` with stdin closed: on a TTY
+// (the paseo exec terminal) a password-requiring sudo can hang in
+// PAM despite -n and swallow the exec done-marker line as a
+// password attempt — measured 2026-12-28, every Paseo probe timed
+// out dispatched while SSH (no TTY) worked. No timeout binary
+// (stock macOS) means no sudo attempt; lsof still runs there
+// because macOS has no other process-name source, stdin closed.
+const SVC_PORTS_CMD_POSIX = "M=__SVC_PORTS; echo ${M}_BEGIN; if command -v timeout >/dev/null 2>&1; then (timeout 3 sudo -n ss -tlnp </dev/null 2>/dev/null || ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || netstat -an 2>/dev/null); timeout 5 lsof -nP +c 0 -iTCP -sTCP:LISTEN </dev/null 2>/dev/null; else (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || netstat -an 2>/dev/null); lsof -nP +c 0 -iTCP -sTCP:LISTEN </dev/null 2>/dev/null; fi; echo ${M}_END";
+const SVC_PORTS_CMD_WIN = 'powershell -NoProfile -Command "netstat -ano -p TCP; tasklist /FO CSV /NH"';
 function parseSvcPorts(output, windows) {
   const text = String(output || "");
   const begin = text.indexOf("__SVC_PORTS_BEGIN__");
@@ -2536,11 +2548,18 @@ function parseSvcPorts(output, windows) {
     const current = byPort.get(port);
     if (!current || (!current.process && process)) byPort.set(port, { port, proto: "tcp", process: process || "" });
   };
+  const pidNames = new Map();
+  if (windows) {
+    for (const rawLine of region.split(/\r?\n/)) {
+      const m = /^"([^"]+)","(\d+)"/.exec(rawLine.trim());
+      if (m) pidNames.set(m[2], m[1].replace(/\.exe$/i, ""));
+    }
+  }
   for (const rawLine of region.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (windows) {
       const m = /TCP\s+\S+?:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line);
-      if (m) offer(parseInt(m[1], 10), "PID " + m[2]);
+      if (m) offer(parseInt(m[1], 10), pidNames.get(m[2]) || "PID " + m[2]);
       continue;
     }
     if (!line.includes("LISTEN")) continue;
@@ -2552,9 +2571,18 @@ function parseSvcPorts(output, windows) {
     else {
       const netstatProc = /(\d+)\/(\S+)\s*$/.exec(line);
       if (netstatProc) process = netstatProc[2];
+      else if (/\sTCP\s+\S+:\d+\s+\(LISTEN\)/.test(line)) {
+        // lsof: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+        process = line.split(/\s+/)[0].replace(/\\x20/g, " ");
+      }
     }
     offer(parseInt(portMatch[1], 10), process);
   }
+  // No-privilege fallback: a non-root daemon cannot name other users'
+  // processes (kernel hides them); at least associate well-known ports
+  // with their standard service name instead of showing nothing.
+  const known = { 21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http", 110: "pop3", 143: "imap", 443: "https", 465: "smtps", 587: "smtp", 993: "imaps", 995: "pop3s", 1433: "mssql", 1521: "oracle", 2049: "nfs", 2375: "docker", 2376: "docker", 3000: "http", 3306: "mysql", 3389: "rdp", 5432: "postgresql", 5900: "vnc", 6379: "redis", 8080: "http", 8443: "https", 9000: "http", 9200: "elasticsearch", 11211: "memcached", 27017: "mongodb" };
+  for (const candidate of byPort.values()) if (!candidate.process) candidate.process = known[candidate.port] || "";
   return [...byPort.values()].sort((a, b) => a.port - b.port);
 }
 export const _svcPortsForTests = { parseSvcPorts, SVC_PORTS_CMD_POSIX, SVC_PORTS_CMD_WIN, parseSvcHttp, svcHttpCmdPosix, svcHttpCmdWin };
@@ -9710,6 +9738,8 @@ export class MeshRoom {
     this.adapters = new Map(); // serverId -> ws
     this.termSessions = new Map(); // sessionId -> { browser, peerId }
     this.termEnded = new Map(); // recent ended terminal metadata and output
+    this.termOpening = new Set(); // sessionIds with a term_open in flight (pre-registration included)
+    this.termOpenWaiters = new Map(); // sessionId -> { ws, msg } attach queued behind an in-flight open
     this.transfers = new Map(); // transferId -> transfer state
     // Bridge routing: a single adapter socket may serve extra peers.
     this.socketInfo = new Map(); // ws -> { ownPeer, claims: Set<serverId> }
@@ -10497,6 +10527,9 @@ export class MeshRoom {
         if (ended) listeners.onEnd?.();
       },
       write: async (bytes) => { lane.write(bytes); },
+      // proxySvc's reader reports consumed bytes for flow control;
+      // the lane handler already replenishes credit on receipt.
+      noteConsumed: () => {},
       close: () => { try { lane.cancel(); } catch {} },
     };
     try { return await proxySvc(request, route, stream, () => {}, this.env.MESH_TOKEN); }
@@ -10746,6 +10779,16 @@ export class MeshRoom {
       if (effCwd !== wd) { stage.cwd = wd; effCwd = wd; }
       if (learnedHome) { stageFill("home", learnedHome); effHome = learnedHome; }
     }
+    // Exec starts at home, so home must be workspace-covered too —
+    // a covered row.cwd alone still left exec answering
+    // "workspaceId is required" when home sat outside every
+    // workspace. Best-effort: createPaseoTerminal repairs on demand
+    // if this open is refused.
+    if (effHome && !dirs.some((d) => paseoPathWithin(effHome, d, row.sep || "/"))) {
+      const ws = await client.openProject(effHome).catch(() => null);
+      const wd = ws && ws.workspaceDirectory;
+      if (wd) { dirs.push(wd); opened = true; actions.push("opened-for-home"); }
+    }
     // Separator: measured from the paths now in hand, repaired only
     // on a clear contradiction (drive-letter vs POSIX root). Unlike
     // the fill-only fields above, sep always carries a value (the
@@ -10831,7 +10874,37 @@ export class MeshRoom {
   // resolution governs POSIX peers only. Returns "/bin/bash",
   // "/bin/sh", or null (no override: an exotic box with neither, an
   // inconclusive probe, or Windows).
-  async resolvePaseoShell(client, row, callerAbort = null) {
+  // createTerminal with workspace auto-compat: a cwd outside every
+  // registered workspace answers "workspaceId is required" (exec
+  // starts at home, which WS-AUTO never guaranteed covered — it only
+  // checked row.cwd). Repair invisibly: open_project at the wanted
+  // cwd, retry; still refused, force a fresh WS-AUTO pass and fall
+  // back through the peer's known directories. Old daemons without
+  // open_project just fail through to the next candidate.
+  async createPaseoTerminal(client, row, input) {
+    try {
+      return await client.createTerminal(input);
+    } catch (e) {
+      if (!/workspaceId/i.test(String((e && e.message) || e))) throw e;
+    }
+    if (input.cwd && typeof client.openProject === "function") {
+      const ws = await client.openProject(input.cwd).catch(() => null);
+      if (ws) {
+        try { return await client.createTerminal(input); } catch { /* fall through */ }
+      }
+    }
+    this.wsAuto.delete(row.id);
+    await this.ensurePaseoWorkspace(row, client).catch(() => {});
+    const candidates = [...new Set([row.cwd, row.home].filter(Boolean))];
+    let lastError = null;
+    for (const cwd of candidates) {
+      if (cwd === input.cwd) continue;
+      try { return await client.createTerminal({ ...input, cwd }); }
+      catch (e) { lastError = e; if (!/workspaceId/i.test(String((e && e.message) || e))) throw e; }
+    }
+    throw lastError || new Error("workspaceId is required");
+  }
+  async resolvePaseoShell(client, row, callerAbort = null, budgetMs = 0) {
     if (!row || (row.sep || "/") === "\\") return null;
     const key = row.id;
     if (!key) return null;
@@ -10845,7 +10918,8 @@ export class MeshRoom {
         // bounded by a short override, never by the (possibly
         // unlimited) exec setting — a wedged terminal must not eat
         // the real command's budget just to answer "which shell".
-        const r = await this.paseoExecWithShell(client, row, uid("shellprobe"), PASEO_SHELL_PROBE_CMD, callerAbort, null, 20000);
+        const probeMs = budgetMs > 0 ? Math.max(1500, Math.min(8000, Math.floor(budgetMs / 2))) : 8000;
+        const r = await this.paseoExecWithShell(client, row, uid("shellprobe"), PASEO_SHELL_PROBE_CMD, callerAbort, null, probeMs);
         return paseoShellFromProbe(r && r.result);
       } catch { return undefined; }
     })();
@@ -10862,7 +10936,7 @@ export class MeshRoom {
   // One /exec against a paseo peer: a daemon terminal plus the adapter's
   // done-marker protocol (identical semantics to the bridged exec).
   async paseoExec(client, row, taskId, command, abortState = null, deadline = 0) {
-    const shell = await this.resolvePaseoShell(client, row, abortState);
+    const shell = await this.resolvePaseoShell(client, row, abortState, deadline ? Math.max(0, deadline - now()) : 0);
     if (!deadline) return this.paseoExecWithShell(client, row, taskId, command, abortState, shell);
     if (now() >= deadline || abortState?.cancelled) return { status: "failed", error: "exec timed out before dispatch", dispatched: false };
     return this.paseoExecWithShell(client, row, taskId, command, abortState, shell, Math.max(1, deadline - now()));
@@ -10878,7 +10952,10 @@ export class MeshRoom {
     // Execution starts at the peer's announced home. `execCwd` is the
     // explicit per-run override (Cron's cwd); it must win over home.
     // The adapter workspace in row.cwd is not a default exec directory.
-    const { terminalId } = await client.createTerminal({ cwd: row.execCwd || row.home || row.cwd || undefined, ...(shell ? { command: shell } : {}) });
+    // Wide terminal: capture is a screen buffer, and an 80-col wrap
+    // splits ss/lsof process columns onto the next line where the
+    // line-based parsers miss them.
+    const { terminalId } = await this.createPaseoTerminal(client, row, { cwd: row.execCwd || row.home || row.cwd || undefined, size: { rows: 50, cols: 240 }, ...(shell ? { command: shell } : {}) });
     if (abortState) abortState.terminalId = terminalId;
     let dispatched = false;
     try {
@@ -15414,14 +15491,8 @@ export class MeshRoom {
         if (error instanceof DeviceScopeError) return error.result;
         throw error;
       }
-      if (this.termStatus(sess) === "ended") {
-        // Ended terminal attached from chat: restart in place (same
-        // sessionId/mark) and write into the new shell.
-        const restarted = await this.termRestart(sess);
-        if (!restarted) return { ok: false, error_kind: "terminal_unavailable", error: "已结束终端自动重启失败，无法写入。" };
-        sess = restarted;
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
+      // 群聊选择器只提供实时终端（2026-12-29），已结束不再自动重启写入；
+      // 附加后终端结束/停放则直接报不可用（终端页输入重启口径不变）。
       if (this.termStatus(sess) !== "live") return { ok: false, error_kind: "terminal_unavailable", error: "终端当前不是 live 状态，不能写入。" };
       const before = sess.seq;
       const data = args.text + (args.enter ? "\r" : "");
@@ -15432,19 +15503,6 @@ export class MeshRoom {
       return { ok: true, sessionId: sess.sessionId, device: "@" + peer.atName, waitMs, ...result };
     }
     return { ok: false, error_kind: "unknown_tool", error: "未知终端工具。" };
-  }
-  // Restart an ended session in place: same sessionId, same display
-  // mark, same cwd — the tab identity continues, only the shell is new.
-  // Used when an operation (agent write_terminal) targets an ended
-  // terminal the user attached from the chat picker.
-  async termRestart(ended) {
-    if (!ended || this.termSessions.has(ended.sessionId)) return this.termSessions.get(ended?.sessionId) || null;
-    const ws = { send() {} };
-    await this.onBrowserTerm(ws, { type: "term_open", sessionId: ended.sessionId, peerId: ended.peerId, ...(ended.cwd ? { cwd: ended.cwd } : {}) });
-    const sess = this.termSessions.get(ended.sessionId);
-    if (!sess || sess === ended) return null;
-    sess.browser = null; // no page attached; a tab attach replaces this
-    return sess;
   }
   termListFor(peerId) {
     const out = [];
@@ -15475,7 +15533,16 @@ export class MeshRoom {
     if (msg.type === "term_open") {
       const peerId = msg.peerId;
       if (!peerId) { this.sendTo(ws, { type: "term_error", sessionId: sid, error: "term_open requires peerId" }); return; }
-      if (this.termSessions.has(sid)) { this.sendTo(ws, { type: "term_error", sessionId: sid, error: "duplicate sessionId" }); return; }
+      if (this.termSessions.has(sid) || this.termOpening.has(sid)) {
+        // term_open is idempotent: a reconnect/refresh resending open
+        // for a session that already exists (or is still being
+        // created) attaches to it instead of erroring with
+        // "duplicate sessionId" and leaving the tab stuck.
+        await this.onBrowserTerm(ws, { type: "term_attach", sessionId: sid, peerId, ...(typeof msg.cwd === "string" && msg.cwd ? { cwd: msg.cwd } : {}), sinceSeq: Number.isInteger(msg.sinceSeq) ? msg.sinceSeq : 0 });
+        return;
+      }
+      this.termOpening.add(sid);
+      try {
       const termCfgRow = await qFirst(this.env, "SELECT * FROM peers WHERE server_id = ?", peerId).catch(() => null);
       // Persisted (parked, not yet reconciled) sessions still display
       // their marks; a new terminal must not reuse one of those numbers.
@@ -15549,7 +15616,7 @@ export class MeshRoom {
           const shell = shellMode === "custom" ? termCfg.shellCmd
             : shellMode === "native" ? null
               : await this.resolvePaseoShell(client, paseoRow);
-          const { terminalId } = await client.createTerminal({ cwd, ...(size ? { size } : {}), ...(shell ? { command: shell } : {}) });
+          const { terminalId } = await this.createPaseoTerminal(client, paseoRow, { cwd, ...(size ? { size } : {}), ...(shell ? { command: shell } : {}) });
           const sess = this.termNewSess(sid, ws, peerId, "paseo");
           sess.terminalId = terminalId;
           sess.cwd = cwd || "";
@@ -15588,9 +15655,26 @@ export class MeshRoom {
         this.termSessions.delete(sid);
         this.sendTo(ws, { type: "term_error", sessionId: sid, error: "peer offline (no adapter connected)" });
       } else if (priorEnded) this.termEnded.delete(sid);
+      } finally {
+        this.termOpening.delete(sid);
+        const waiter = this.termOpenWaiters.get(sid);
+        if (waiter) {
+          this.termOpenWaiters.delete(sid);
+          if (waiter.ws !== ws) await this.onBrowserTerm(waiter.ws, waiter.msg);
+        }
+      }
       return;
     }
     if (msg.type === "term_attach") {
+      if (this.termOpening.has(sid)) {
+        // Open still in flight (session may not be registered yet):
+        // queue this attach; the open's finally replays it once the
+        // session exists (or retries as open if creation failed).
+        const pending = this.termSessions.get(sid);
+        if (pending) pending.browser = ws;
+        this.termOpenWaiters.set(sid, { ws, msg });
+        return;
+      }
       let sess = this.termSessions.get(sid);
       if (!sess) {
         // TERM-DEAD-RACE: a room restart rebuilds the paseo
@@ -15607,7 +15691,18 @@ export class MeshRoom {
           sess = this.termSessions.get(sid);
         }
       }
-      if (!sess) { this.sendTo(ws, { type: "term_error", sessionId: sid, error: "unknown session" }); return; }
+      if (!sess) {
+        // Attach for a session the room no longer holds (room restart
+        // dropped an SSH/Kettu session, or the original term_open
+        // never landed): reopen in place under the same sessionId
+        // when the page tells us the peer. A session known to have
+        // ended stays ended — only typing/refresh restarts those.
+        if (msg.peerId && !this.termEnded.has(sid)) {
+          await this.onBrowserTerm(ws, { type: "term_open", sessionId: sid, peerId: msg.peerId, ...(typeof msg.cwd === "string" && msg.cwd ? { cwd: msg.cwd } : {}) });
+          return;
+        }
+        this.sendTo(ws, { type: "term_error", sessionId: sid, error: "unknown session" }); return;
+      }
       sess.browser = ws; // single-user room: the latest page wins the attachment
       const since = Number.isInteger(msg.sinceSeq) ? msg.sinceSeq : 0;
       if (sess.cloud === "paseo" && !sess.subscribed) {
@@ -17672,9 +17767,13 @@ const workerRoutes = {
       if (conversationId !== DEFAULT_CONVERSATION_ID && !(await getConversation(env.DB, conversationId))) {
         return json({ error: "conversation_not_found" }, 404, headers);
       }
-      const result = await roomFetch(env, "/internal/term-sessions", { conversationId, all: url.searchParams.get("all") === "1" });
+      const all = url.searchParams.get("all") === "1";
+      const result = await roomFetch(env, "/internal/term-sessions", { conversationId, all });
       if (!result || !Array.isArray(result.sessions)) return json({ error: "terminal_list_unavailable" }, 503, headers);
-      return json({ sessions: result.sessions }, 200, headers);
+      // 口径（用户 2026-12-29）：群聊「添加已连接终端」只显示实时终端，
+      // 已停放/已结束不进选择器；终端页 all=1 显示实时+已停放（已结束
+      // 页签保留，28696d7 口径不变）。
+      return json({ sessions: all ? result.sessions : result.sessions.filter((session) => session.status === "live") }, 200, headers);
     }
     if (path === "/api/termbot/sessions") {
       const headers = { "cache-control": "private, no-store" };

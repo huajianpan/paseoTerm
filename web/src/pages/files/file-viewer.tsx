@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionIcon, Block, Button, DropdownMenu, Flexbox, Tag, Text, type ContextMenuItem } from "@lobehub/ui";
-import { AlignLeft, Binary, Check, Crosshair, Download, Eye, FileText, Image as ImageIcon, Info, MoreHorizontal, PenLine, RefreshCw, X } from "lucide-react";
+import { AlignLeft, Binary, Check, Crosshair, Download, Eye, FileText, Image as ImageIcon, Info, LoaderCircle, MoreHorizontal, PenLine, RefreshCw, X } from "lucide-react";
 import { HelpTip } from "@/components/form-tools";
 import { MeshMarkdown } from "@/components/markdown";
 import { Modal } from "@/components/page-dialogs";
@@ -11,7 +11,6 @@ import { usePageActive } from "@/hooks/use-page-active";
 import { errorMessage } from "@/lib/api";
 import { decodeBytes } from "@/lib/file-transfer";
 import { fsRequest, isSvgFile, mediaType, readStream, type FileLimits, type FileRead, type FileRef } from "@/lib/files";
-import { highlightLines } from "@/lib/highlight";
 import { uiMessage, type UiMessage } from "@/lib/message";
 
 export type FileTab = { id: string; file: FileRef; data?: FileRead; text?: string | null; draft?: string; mode?: string };
@@ -370,10 +369,19 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, on
     [t("修订号"), data?.revision === undefined ? "—" : String(data.revision)],
   ];
   const displayText = localText;
-  const codeLines = useMemo(
-    () => (mode === "text" && tab.text != null ? highlightLines(displayText, file.name) : []),
-    [mode, tab.text, displayText, file.name],
-  );
+  // 代码高亮懒加载（用户 2026-12-29）：打开文本预览才动态 import 高亮模块，
+  // 不进首屏包；加载完成前先显示转义纯文本行。
+  const [codeLines, setCodeLines] = useState<string[]>([]);
+  useEffect(() => {
+    if (mode !== "text" || tab.text == null) { setCodeLines([]); return; }
+    let cancelled = false;
+    const plain = displayText.split("\n").map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+    setCodeLines(plain);
+    void import("@/lib/highlight").then(({ highlightLines }) => {
+      if (!cancelled) setCodeLines(highlightLines(displayText, file.name));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [mode, tab.text, displayText, file.name]);
   const draftLines = useMemo(() => (editing ? displayText.split("\n").length : 0), [editing, displayText]);
   const hexPageRows = useMemo(
     () => (hex ? hexRows(hex, page * 8192, Math.min((page + 1) * 8192, hex.length)) : []),
@@ -410,9 +418,10 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, on
           {onCloseTab && <ActionIcon icon={X} size="small" title={t("关闭标签")} aria-label={t("关闭标签")} onClick={onCloseTab} />}
         </Flexbox>
       </div>
-      <div data-preview-body style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflowY: "auto", overflowX: "hidden", padding: mode === "text" || mode === "edit" ? 0 : 12, overflowWrap: "anywhere" }}>
+      <div data-preview-body style={{ position: "relative", flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflowY: "auto", overflowX: "hidden", padding: mode === "text" || mode === "edit" ? 0 : 12, overflowWrap: "anywhere" }}>
         <Flexbox gap={12} style={{ flex: 1, minHeight: 0 }}>
-          {!failed && <Feedback inline error={error} message={loading ? t("正在读取文件…") : undefined} />}
+          {!failed && error && <Feedback inline error={error} />}
           {!failed && !loading && <Feedback message={message} />}
           {failed && (
             <Flexbox gap={10} style={{ padding: 4 }}>
@@ -425,9 +434,9 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, on
               </Flexbox>
             </Flexbox>
           )}
-          {mode === "media" && media && (mime?.startsWith("image/") ? <img src={media} alt={file.name} onClick={() => setImgActual((value) => !value)} style={{ maxHeight: imgActual ? undefined : "55dvh", maxWidth: imgActual ? "none" : "100%", objectFit: "contain", cursor: imgActual ? "zoom-out" : "zoom-in" }} />
+          {mode === "media" && media && (mime?.startsWith("image/") ? <img src={media} alt={file.name} onClick={() => setImgActual((value) => !value)} style={imgActual ? { maxWidth: "none", objectFit: "contain", cursor: "zoom-out" } : { flex: "1 1 auto", minHeight: 0, width: "100%", objectFit: "contain", cursor: "zoom-in" }} />
             : mime?.startsWith("audio/") ? <audio ref={(element) => { mediaElement.current = element; }} controls src={media} style={{ width: "100%" }} />
-              : <video ref={(element) => { mediaElement.current = element; }} controls playsInline src={media} style={{ maxHeight: "55dvh", width: "100%" }} />)}
+              : <video ref={(element) => { mediaElement.current = element; }} controls playsInline src={media} style={{ flex: "1 1 auto", minHeight: 0, width: "100%" }} />)}
           {mode === "hex" && hex && (
             <>
               <div style={{ overflowX: "auto" }}>
@@ -466,17 +475,24 @@ export function FileViewer({ mesh, tab, limits, onPatch, onDownload, onSaved, on
               </Flexbox>
             </Flexbox>
           )}
-          {mode === "htmlfx" && tab.text != null && <iframe title={t("HTML 效果预览")} sandbox="allow-scripts" srcDoc={displayText} style={{ width: "100%", height: "55dvh", border: "1px solid var(--lobe-color-border)", borderRadius: 8, background: "#fff" }} />}
-          {mode === "svgfx" && tab.text != null && <iframe title={t("SVG 预览")} sandbox="" srcDoc={svgPreviewDoc(displayText)} style={{ width: "100%", height: "55dvh", border: "1px solid var(--lobe-color-border)", borderRadius: 8, background: "#fff" }} />}
+          {mode === "htmlfx" && tab.text != null && <iframe title={t("HTML 效果预览")} sandbox="allow-scripts" srcDoc={displayText} style={{ width: "100%", flex: "1 1 auto", minHeight: "55dvh", border: "1px solid var(--lobe-color-border)", borderRadius: 8, background: "#fff" }} />}
+          {mode === "svgfx" && tab.text != null && <iframe title={t("SVG 预览")} sandbox="" srcDoc={svgPreviewDoc(displayText)} style={{ width: "100%", flex: "1 1 auto", minHeight: "55dvh", border: "1px solid var(--lobe-color-border)", borderRadius: 8, background: "#fff" }} />}
           {mode === "markdown" && tab.text != null && <MeshMarkdown text={displayText} />}
           {mode === "text" && tab.text != null && (
-            <div className="fm-code">
+            <div className="fm-code" style={{ flex: "1 1 auto", minHeight: 0 }}>
               {codeLines.map((html, index) => (
                 <div key={index} className="fm-code-row"><span className="fm-ln">{index + 1}</span><span className="fm-lc" dangerouslySetInnerHTML={{ __html: html || " " }} /></div>
               ))}
             </div>
           )}
         </Flexbox>
+        </div>
+        {loading && (
+          <div aria-live="polite" style={{ position: "absolute", inset: 0, zIndex: 5, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, background: "color-mix(in srgb, var(--lobe-color-bg-container) 72%, transparent)", backdropFilter: "blur(2px)" }}>
+            <LoaderCircle size={28} style={{ animation: "spin 1s linear infinite", color: "var(--lobe-color-text-secondary)" }} />
+            <Text type="secondary" fontSize={13}>{t("正在读取文件…")}</Text>
+          </div>
+        )}
       </div>
       <Modal open={detailOpen} title={t("详细信息")} footer={null} onCancel={() => setDetailOpen(false)}>
         <Flexbox gap={10}>

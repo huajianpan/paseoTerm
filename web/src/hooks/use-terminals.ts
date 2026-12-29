@@ -62,6 +62,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
   const pendingInput = useRef(new Map<string, string>());
   const watchdogs = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const everOpened = useRef(new Set<string>());
+  const openSent = useRef(new Set<string>());
   const closed = useRef<Record<string, string>>(closedLoad());
   const peersRef = useRef(peers);
   peersRef.current = peers;
@@ -128,7 +129,10 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
   }, []);
 
   function sendOpen(session: TermSession) {
-    if (send({ type: "term_open", sessionId: session.sid, peerId: session.peerId, ...(session.cwd ? { cwd: session.cwd } : {}) })) return true;
+    if (send({ type: "term_open", sessionId: session.sid, peerId: session.peerId, ...(session.cwd ? { cwd: session.cwd } : {}) })) {
+      openSent.current.add(session.sid);
+      return true;
+    }
     return false;
   }
 
@@ -154,7 +158,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
   function sendAttach(session: TermSession) {
     patch(session.sid, { attachPending: true });
     armWatchdog(session.sid);
-    if (send({ type: "term_attach", sessionId: session.sid, sinceSeq: output.current.get(session.sid)?.lastSeq ?? 0 })) return true;
+    if (send({ type: "term_attach", sessionId: session.sid, peerId: session.peerId, ...(session.cwd ? { cwd: session.cwd } : {}), sinceSeq: output.current.get(session.sid)?.lastSeq ?? 0 })) return true;
     return false;
   }
 
@@ -168,7 +172,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
       timers.current.delete(sid);
       const live = mirror.current.get(sid);
       if (!live || live.ended) return;
-      const sent = live.restored || live.opened || everOpened.current.has(live.sid) ? sendAttach(live) : sendOpen(live);
+      const sent = live.restored || live.opened || everOpened.current.has(live.sid) || openSent.current.has(live.sid) ? sendAttach(live) : sendOpen(live);
       if (!sent) schedule(sid);
     }, delay));
   }
@@ -184,8 +188,9 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
 
   // 已结束会话保留页签（用户 2026-12-25 还原）：不自动移除、不切走正在看的
   // 页签，状态只在颜色点 title 显示；用户手动关闭或刷新重开才消失。
-  // 群聊终端选择同样显示已结束且可选，操作时自动重启同一身份。
+  // 群聊终端选择器只显示实时终端（2026-12-29），已停放/已结束只在终端页页签保留。
   function markEnded(sid: string, note?: string) {
+    openSent.current.delete(sid);
     clearWatchdog(sid);
     pendingInput.current.delete(sid);
     const timer = timers.current.get(sid);
@@ -224,7 +229,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
       const live = mirror.current.get(session.sid);
       if (!live || live.ended) continue;
       if (wasActive) {
-        const sent = live.restored || everOpened.current.has(live.sid) ? sendAttach(live) : sendOpen(live);
+        const sent = live.restored || everOpened.current.has(live.sid) || openSent.current.has(live.sid) ? sendAttach(live) : sendOpen(live);
         if (!sent) schedule(live.sid);
       } else {
         schedule(live.sid);
@@ -319,6 +324,13 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
           markEnded(sid, i18n.t("会话已结束"));
           return;
         }
+        if (message === "duplicate sessionId") {
+          // Session already exists server-side: attach to it rather
+          // than resending term_open into the same error forever.
+          patch(sid, { error: "", attachPending: false });
+          if (!sendAttach(session)) schedule(sid);
+          return;
+        }
         const peer = peersRef.current.find((item) => item.serverId === session.peerId);
         const stale = !peer || (!peer.online && !!peer.lastSeen && Date.now() - peer.lastSeen > (peer.onlineWindowMs || 90000));
         if (stale) {
@@ -366,6 +378,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     clearWatchdog(sid);
     pendingInput.current.delete(sid);
     everOpened.current.delete(sid);
+    openSent.current.delete(sid);
     const ordered = [...mirror.current.values()].sort(compareTermMark);
     const closingIndex = ordered.findIndex((item) => item.sid === sid);
     const closing = mirror.current.get(sid);
@@ -427,6 +440,7 @@ export function useTerminals(mesh: Mesh, peers: Peer[]) {
     // 会话已结束时刷新/输入 = 原地重启（用户 2026-12-25）：同一
     // sessionId、同一编号 mark、同一页签位置，只换新 shell。
     everOpened.current.delete(sid);
+    openSent.current.delete(sid);
     patch(sid, { ended: false, opened: false, parked: false, restored: false, reconnects: 0, error: "" });
     replaceOutput(sid);
     const reopened = mirror.current.get(sid);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy paseo-mesh to your Cloudflare account.
+"""Deploy paseo-mesh to Cloudflare account your-account (you@example.com).
 (Account choice made by the user 2026-11-19: deploy to the second account.)
 
 Follows the wx-hub playbook: module-format multipart upload, all bindings

@@ -21,8 +21,10 @@ import { hintPathCandidates, hintPathQuery, type HintPathQuery } from "@/lib/hin
 import { fsRequest, separator, type Directory, type FileEntry } from "@/lib/files";
 import { termCandidateDesc } from "@/lib/term-desc";
 import { uiMessage } from "@/lib/message";
+import { errorMessage } from "@/lib/api";
 import type { TerminalKeyShortcut, TerminalModifiers, TerminalShortcut } from "@/lib/terminal-shortcuts";
-import { applyTerminalInput, candidateSuffix, resyncTerminalLine, type TerminalLineState } from "@/lib/terminal-line-model";
+import { applyTerminalInput, candidateSuffix, isTerminalResponseGarbage, resyncTerminalLine, stripTerminalResponses, type TerminalLineState } from "@/lib/terminal-line-model";
+import { absoluteRemotePath, bracketedPasteFrame, isImagePath } from "@/lib/terminal-paste";
 
 const TERMINAL_THEME: ITheme = {
   background: "#09090b", foreground: "#fafafa", cursor: "#fafafa", cursorAccent: "#09090b", selectionBackground: "#3f3f46",
@@ -122,7 +124,7 @@ function loadBottomBarMode(): BottomBarMode {
 function loadHistory(peerId: string): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(HISTORY_PREFIX + peerId) || "[]");
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && !isTerminalResponseGarbage(item)) : [];
   } catch { return []; }
 }
 
@@ -213,7 +215,7 @@ function hasDraggedFiles(dataTransfer: DataTransfer | null | undefined): boolean
 
 function pushHistory(peerId: string, sid: string, line: string) {
   const trimmed = line.trim();
-  if (!trimmed) return;
+  if (!trimmed || isTerminalResponseGarbage(trimmed)) return;
   const key = historyKey(peerId, sid);
   const current = sessionHistory(peerId, sid);
   sessionHistories.set(key, [trimmed, ...current.filter((item) => item !== trimmed)].slice(0, HISTORY_LIMIT));
@@ -346,7 +348,6 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
   const [copyChip, setCopyChip] = useState<{ x: number; y: number } | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const dragDepthRef = useRef(0);
-  const [dockedKeyboardHeight, setDockedKeyboardHeight] = useState(0);
   const [liveCwd, setLiveCwd] = useState(session.cwd);
   const [candidates, setCandidates] = useState<TerminalHintCandidate[]>([]);
   const candidatesRef = useRef(candidates);
@@ -361,6 +362,12 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
   const [bottomBarMode, setBottomBarMode] = useState<BottomBarMode>(loadBottomBarMode);
   const [shortcutManagerOpen, setShortcutManagerOpen] = useState(false);
   const termRef = useRef<Terminal | undefined>(undefined);
+  // 回放闸门：切页签重挂 xterm 后历史输出回放会让终端重新应答历史查询
+  // （CPR/DA/鼠标/焦点报告），这些应答在闸门窗口内不发回 PTY，
+  // 否则前台 shell/新 Agent 把它们当输入乱码。窗口自挂载/reset 起，
+  // 回放写入后短暂宽限，封顶 3 秒防持续输出把闸门无限续期。
+  const replayGateUntilRef = useRef(0);
+  const replayGateCapRef = useRef(0);
   const focused = useRef(false);
   const firstFit = useRef(true);
   const lineRef = useRef<TerminalLineState>({ text: "", cursor: 0 });
@@ -404,15 +411,6 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
   keyboardModeRef.current = keyboardMode;
 
   useEffect(() => {
-    if (keyboardMode !== "custom" || session.ended) setDockedKeyboardHeight(0);
-  }, [keyboardMode, session.ended]);
-
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => fitRef.current?.(true));
-    return () => cancelAnimationFrame(frame);
-  }, [dockedKeyboardHeight]);
-
-  useEffect(() => {
     if (!copyChip) return;
     const onOutside = (event: PointerEvent) => {
       if (event.target instanceof Node && copyChipRef.current?.contains(event.target)) return;
@@ -432,8 +430,30 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
     try {
       const paths = await onPasteFilesRef.current(normalized, cwdRef.current || session.cwd || "");
       if (!aliveRef.current || endedRef.current || !paths.length) return;
-      const formatted = `${paths.map((item) => quoteTerminalPath(item, platformRef.current)).join(" ")} `;
-      termRef.current?.paste(formatted);
+      // Claude Code 等 Agent CLI 的图片附件识别只认 bracketed paste 里
+      // 「整个 payload 是单个图片路径」（官方 web 终端同理：上传后把设备端
+      // 绝对路径粘贴进终端）。多图合并成一段粘贴会让识别失效，所以图片
+      // 逐张单独粘贴；非图片文件仍合并成空格分隔的引用路径。
+      const sep = platformRef.current === "windows" ? "\\" : "/";
+      const absolute = paths.map((item) => absoluteRemotePath(item, homeRef.current, sep));
+      const images = absolute.filter(isImagePath);
+      const others = absolute.filter((item) => !images.includes(item));
+      if (images.length) {
+        for (const item of images) {
+          if (!aliveRef.current || endedRef.current) return;
+          // 显式 bracketed paste 帧直发，不走 term.paste()：会话恢复/
+          // 重附着后 xterm 的 bracketedPasteMode 跟踪可能丢失，paste()
+          // 会退化为普通打字输入，Agent 识别不到 [Image] 只剩路径文本。
+          // payload 必须是单个图片绝对路径、不加引号/尾随空格。
+          sendInputData(bracketedPasteFrame(item));
+          // 分帧送达，避免多张图被合并成一次粘贴
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        if (others.length) termRef.current?.paste(`${others.map((item) => quoteTerminalPath(item, platformRef.current)).join(" ")} `);
+      } else {
+        const formatted = `${absolute.map((item) => quoteTerminalPath(item, platformRef.current)).join(" ")} `;
+        termRef.current?.paste(formatted);
+      }
     } catch {
       // Error surfaced via TerminalPage feedback
     }
@@ -759,7 +779,7 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
 
   function shouldSkipHistory(submittedLine: string): boolean {
     const trimmed = submittedLine.trim();
-    if (!trimmed) return true;
+    if (!trimmed || isTerminalResponseGarbage(trimmed)) return true;
     if (isAlternateBuffer()) return true;
     const buffer = termRef.current?.buffer.active;
     if (!buffer) return false;
@@ -783,6 +803,13 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
 
   // 维护带光标位置的输入行；方向键、Tab 等会重新对齐到 xterm 实际缓冲区。
   function trackData(data: string) {
+    // 全屏交互程序（alternate screen）里的按键不是 shell 输入行：
+    // 不采集、不学历史，退出后输入行保持进入前的状态。
+    if (isAlternateBuffer()) {
+      cancelPendingResync();
+      clearCandidates();
+      return;
+    }
     cancelPendingResync();
     const update = applyTerminalInput(lineRef.current, data);
     lineRef.current = update.line;
@@ -1080,13 +1107,28 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
     term.loadAddon(fit);
     term.open(holder.current);
     termRef.current = term;
+    // 挂载即开回放闸门：subscribeOutput 会同步回放本地缓冲，服务端快照
+    // 随后以 reset+追加到达；闸门覆盖整个回放突发（见 replayGateUntilRef）。
+    replayGateCapRef.current = Date.now() + 3000;
+    replayGateUntilRef.current = Date.now() + 1200;
     const unsubscribeOutput = subscribeOutput(session.sid, (data, reset) => {
+      if (reset) {
+        replayGateCapRef.current = Date.now() + 3000;
+        replayGateUntilRef.current = Date.now() + 1200;
+      } else if (Date.now() < replayGateUntilRef.current) {
+        replayGateUntilRef.current = Math.min(replayGateCapRef.current, Date.now() + 600);
+      }
       // reset() clears the visible buffer, but xterm may still have accepted
       // writes queued. Put RIS in the same ordered write as the replacement
       // replay so stale bytes drain before it and cannot reappear afterwards.
       if (reset) term.reset();
       const payload = reset ? TERMINAL_RESET + data : data;
-      if (payload) term.write(payload, () => window.dispatchEvent(new CustomEvent("mesh-term-output", { detail: session.sid })));
+      if (payload) term.write(payload, () => {
+        if (Date.now() < replayGateUntilRef.current) {
+          replayGateUntilRef.current = Math.min(replayGateCapRef.current, Date.now() + 400);
+        }
+        window.dispatchEvent(new CustomEvent("mesh-term-output", { detail: session.sid }));
+      });
     });
     const writeParsedSubscription = term.onWriteParsed(nudgeLineResync);
     const bufferChangeSubscription = term.buffer.onBufferChange(() => {
@@ -1109,9 +1151,23 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
       } catch {}
       return false;
     });
-    term.onData((data) => handleData(data));
+    term.onData((data) => {
+      // onData 混着终端自身响应（查询应答/鼠标/焦点报告）：回放期整类剥，
+      // 实时只剥泄漏类（见 stripTerminalResponses），按键原样进 handleData。
+      const filtered = stripTerminalResponses(data, {
+        replay: Date.now() < replayGateUntilRef.current,
+        mouseTracking: term.modes.mouseTrackingMode !== "none",
+        alternate: term.buffer.active.type === "alternate",
+        focusReporting: term.modes.sendFocusMode,
+      });
+      if (filtered) handleData(filtered);
+    });
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || event.isComposing || event.metaKey) return true;
+      // Ctrl+V/Ctrl+Shift+V 粘贴文件/图片/文本（用户 2026-12-29）：xterm 默认
+      // 把 Ctrl+V 当 ^V 发送并取消浏览器 paste 事件。返回 false 且不
+      // preventDefault，让 paste 事件正常触发走文件上传/文本粘贴处理。
+      if (event.ctrlKey && !event.altKey && event.code === "KeyV") return false;
       const armed = modifiersRef.current;
       const hintIndex = /^Digit([1-8])$/.exec(event.code)?.[1];
       if (hintIndex && event.altKey && !event.ctrlKey && !event.shiftKey && !hasModifiers(armed) && isHintPopupVisible()) {
@@ -1670,14 +1726,16 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
     ...ACTION_TARGET,
     ...(botOpen ? { background: "var(--lobe-color-fill-secondary, rgba(127,127,127,.16))", color: "var(--lobe-color-primary, #1677ff)", borderRadius: 8 } : {}),
   };
+  // 已停放不占状态条（用户 2026-12-29 撤掉 1bd7373 的停放条）：状态只在
+  // 页签颜色点 title 显示，选中页签自动附着；附着失败才走错误条。
   const statusBanner = session.ended
     ? { tone: "error" as const, text: t("终端会话已结束"), actionLabel: t("重新打开") }
-    : session.parked && !session.opened
-      ? { tone: "neutral" as const, text: t("会话已停放"), actionLabel: t("重新连接") }
+    : session.parked && !session.opened && !session.error
+      ? null
       : (meshStatus && meshStatus !== "connected") || restoring || session.attachPending || !session.opened
-        ? { tone: "warning" as const, text: session.error || t("正在连接终端…"), actionLabel: t("重试") }
+        ? { tone: "warning" as const, text: session.error ? errorMessage(session.error) : t("正在连接终端…"), actionLabel: t("重试") }
         : session.error
-          ? { tone: "error" as const, text: session.error, actionLabel: t("重试") }
+          ? { tone: "error" as const, text: errorMessage(session.error), actionLabel: t("重试") }
           : null;
   const bottomBarStyle = {
     display: "flex", alignItems: "center", flexShrink: 0, minWidth: 0,
@@ -1720,7 +1778,11 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
     event.stopPropagation();
     dragDepthRef.current = 0;
     setDropActive(false);
-    const files = Array.from(event.dataTransfer?.files ?? []);
+    const items = Array.from(event.dataTransfer?.items ?? []);
+    const files = Array.from(event.dataTransfer?.files ?? []).filter((_, index) => {
+      const entry = items[index]?.webkitGetAsEntry?.();
+      return !entry || entry.isFile;
+    });
     if (files.length) void uploadAndInsertFiles(files);
   }
 
@@ -1731,7 +1793,7 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
       {leftPanel}
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}>
       <div style={{ display: "flex", flexWrap: "nowrap", alignItems: "center", justifyContent: "space-between", gap: 4, borderBottom: "1px solid var(--lobe-color-border)", padding: "0 8px", height: 45, boxSizing: "border-box", flexShrink: 0 }}>
-        <Text type="secondary" fontSize={12} ellipsis style={{ minWidth: 0, flex: 1 }}>@{peerAt || session.peerId}{liveCwd ? ` · ${liveCwd}` : ""}{session.ended ? t(" · 已结束") : session.restored ? t(" · 已恢复") : ""}{restoring ? t(" · 正在恢复输出…") : ""}{session.error && !session.ended ? ` · ${session.error}` : ""}</Text>
+        <Text type="secondary" fontSize={12} ellipsis style={{ minWidth: 0, flex: 1 }}>@{peerAt || session.peerId}{liveCwd ? ` · ${liveCwd}` : ""}</Text>
         <div className="mesh-terminal-actions" style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
           {onOpenFiles && <ActionIcon icon={FolderTree} size="small" style={filesButtonStyle} title={t("目录文件")} aria-label={t("目录文件")} aria-pressed={!!filesOpen} onPointerDown={(event) => event.preventDefault()} onClick={onOpenFiles} />}
           {onOpenTermBot && <ActionIcon icon={Bot} size="small" style={botButtonStyle} title={t("AI（termBot）")} aria-label={t("AI（termBot）")} aria-pressed={!!botOpen} onPointerDown={(event) => event.preventDefault()} onClick={onOpenTermBot} />}
@@ -1778,13 +1840,12 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
       )}
       <div
         className="mesh-terminal-viewport"
-        style={dockedKeyboardHeight > 0 ? { paddingBottom: dockedKeyboardHeight } : undefined}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <div ref={holder} className="mesh-terminal-host" style={dockedKeyboardHeight > 0 ? { bottom: dockedKeyboardHeight } : undefined} />
+        <div ref={holder} className="mesh-terminal-host" />
         {dropActive && (
           <div
             style={{
@@ -1872,7 +1933,7 @@ export function TerminalPane({ session, platform, peer, peerAt, mesh, meshStatus
           ))}
         </div>
       )}
-      {keyboardMode === "custom" && !session.ended && <TerminalKeyboard onData={handleData} onSpecial={keyBarSend} onHeightChange={setDockedKeyboardHeight} />}
+      {keyboardMode === "custom" && !session.ended && <TerminalKeyboard onData={handleData} onSpecial={keyBarSend} />}
       <Modal
         open={!!link}
         onCancel={() => setLink("")}

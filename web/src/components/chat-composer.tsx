@@ -350,7 +350,15 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
         controller.signal,
       );
       if (controller.signal.aborted || seq !== terminalSeq.current || activeConversation.current !== targetConversation) return;
-      setTerminalOptions(Array.isArray(result.sessions) ? result.sessions : []);
+      // 群聊选择器只显示实时终端（用户 2026-12-29）：已停放/已结束不显示，
+      // 此前已附加但现已非实时的也一并摘掉，避免发出不可用附件。
+      const live = (Array.isArray(result.sessions) ? result.sessions : []).filter((session) => session.status === "live");
+      setTerminalOptions(live);
+      const liveIds = new Set(live.map((session) => session.sessionId));
+      const attached = draftRef.current.terminals || [];
+      if (attached.some((item) => !liveIds.has(item.sessionId))) {
+        updateDraft({ terminals: attached.filter((item) => liveIds.has(item.sessionId)) });
+      }
     } catch (failure) {
       if (!controller.signal.aborted && seq === terminalSeq.current && activeConversation.current === targetConversation) {
         setTerminalListError(errorMessage(failure));
@@ -750,8 +758,8 @@ export function ChatComposer({ mesh, peers, role, conversationId, deviceScope, o
                         return <Checkbox key={session.sessionId} checked={checked} disabled={busy} onChange={() => toggleTerminalOption(session)}
                           styles={{ wrapper: { minWidth: 0, overflowWrap: "anywhere", padding: "6px 4px" } }}>
                           <Flexbox gap={2} style={{ minWidth: 0 }}>
-                            <Text fontSize={12} ellipsis><span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: session.status === "ended" ? "#8c8c8c" : termMark(session.mark).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 5, verticalAlign: "-3px" }}>{termMark(session.mark).n || "·"}</span>{session.device} · {session.cwd || t("工作目录未知")}</Text>
-                            <Text type="secondary" fontSize={11}>{t(session.status === "live" ? "实时" : session.status === "parked" ? "已停放" : "已结束")} · {session.sessionId}</Text>
+                            <Text fontSize={12} ellipsis><span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 3px", borderRadius: 999, background: termMark(session.mark).color, color: "#fff", fontSize: 10, fontWeight: 700, marginInlineEnd: 5, verticalAlign: "-3px" }}>{termMark(session.mark).n || "·"}</span>{session.device} · {session.cwd || t("工作目录未知")}</Text>
+                            <Text type="secondary" fontSize={11}>{t("实时")} · {session.sessionId}</Text>
                           </Flexbox>
                         </Checkbox>;
                       })}

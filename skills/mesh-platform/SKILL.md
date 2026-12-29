@@ -100,10 +100,10 @@ Agent 通过云端工具操作 PaseoTerm。先查手册确认工具、参数和�
 
 ### 群聊终端管道
 
-- `list_terminals({})` 只列出用户附加到本条消息的终端（未附加不可见、不可读、不可写；设备执行权限≠终端权限；编号由服务端统一分配、是标签的稳定身份不回收给其他会话，终端页标签与聊天添加列表同号同色同序，已结束标签保留且编号不与存活标签重复（灰显徽标）；编号仅界面显示，操作用 sessionId），返回 `sessionId`、设备 `@名`、`cwd`、创建时间和 `live` / `parked` / `ended` 状态。房间内存状态优先，Paseo `terminal_sessions` D1 记录用于恢复和识别停放会话；终端输出只在 Durable Object 当前内存中缓存。
+- `list_terminals({})` 只列出用户附加到本条消息的终端（未附加不可见、不可读、不可写；设备执行权限≠终端权限；编号由服务端统一分配、是标签的稳定身份不回收给其他会话，终端页标签与聊天添加列表同号同色同序，聊天添加列表只显示实时（live）终端、已停放/已结束不进选择器，终端页标签显示实时+已停放且已结束标签保留、编号不与存活标签重复（灰显徽标）；编号仅界面显示，操作用 sessionId），返回 `sessionId`、设备 `@名`、`cwd`、创建时间和 `live` / `parked` / `ended` 状态。房间内存状态优先，Paseo `terminal_sessions` D1 记录用于恢复和识别停放会话；终端输出只在 Durable Object 当前内存中缓存。
 - `read_terminal({session_id,lines,chars})` 读取指定会话的输出尾部。默认最多 2000 行与 65536 字符，两个上限都可通过参数缩小；结果会标明是否因缓存或请求上限截断。输出环形缓存最多 256 Ki 字符，结束会话最多保留 32 个内存记录。
 - 用户可在群聊输入区选择最多 8 个终端作为附件。发送时 Worker 根据实时会话和设备范围生成可信的 `sessionId`、设备、`cwd`、状态与最近 6000 字符输出快照；历史消息会显示终端附件标记。Agent 可沿用该 `sessionId`，也可先调用 `list_terminals` 查找。
-- `write_terminal({session_id,text,enter,wait_ms})` 经现有 `term_input` 通道向 Paseo daemon、Kettu/SSH PTY 或 Adapter 写入用户输入。已结束（`ended`）终端也可附加，写入时自动原地重启（同一 sessionId、同一编号、同一 cwd，只换新 shell）再写入；读取已结束终端只读缓存输出不重启。`enter` 默认 `false`；`wait_ms` 默认 `0`，上限 30000 毫秒，等待结束后返回期间收到的新增输出。
+- `write_terminal({session_id,text,enter,wait_ms})` 经现有 `term_input` 通道向 Paseo daemon、Kettu/SSH PTY 或 Adapter 写入用户输入。只有实时终端可附加；附加后终端已结束/停放时写入返回不可用，不自动重启（终端页对已结束页签输入仍原地重启同一身份）。读取已结束终端只读缓存输出不重启。`enter` 默认 `false`；`wait_ms` 默认 `0`，上限 30000 毫秒，等待结束后返回期间收到的新增输出。
 - 终端写入与 `run_command` 处于相同风险审批级别：`ask` 逐次审批，`auto` 遵循风险阈值，`plan` 拒绝写入，`bypass` 仍受硬拦截约束。命令风险分类、凭据保护和设备 scope 在审批与执行时都检查；范围外终端不可列出、读取、附加或写入。
 
 ### 记忆
@@ -179,7 +179,7 @@ ping 类任务未给目标或次数时使用命令 `ping -c 3 -W 2 1.1.1.1`。�
 - 服务入口为 `/svc/:peerId/:port/...`、服务子域或预览 hash `<hash>.<平台主域名>`；应从控制台生成的链接打开，不自行拼接含令牌 URL。Paseo 隧道依赖 daemon 支持，Kettu 经 core:forward 转发回环端口，SSH 由 Worker 直连主机:服务端口（端口需公网可达）。
 - 预览 hash API：`GET /api/preview-hash` → `{enabled,platformDomain,mappings,cf}`（cf 只含掩码）；`PUT /api/preview-hash` `{enabled}` 开关总开关；`POST /api/preview-hash` / `PATCH /api/preview-hash/:id` 建/改映射（`hash` 必填，`serviceId` 关联服务记录或 `peerId`+`port` 手动绑定，只填 hash 为未完成记录且强制禁用）；`DELETE /api/preview-hash/:id` 删除并解除服务关联；`POST /api/preview-hash/import` `{hashes:[...]}` 批量提前录入；`PUT /api/preview-hash/cf-config` 配置 CF 账号/项目/Token（Token 只存服务端）；`GET /api/preview-hash/deployments?page=&per_page=` 服务端带 Token 拉 Pages 部署记录分页；`POST /api/preview-hash/auto-allocate` 自动分配（固定 hash 优先，其次未绑定部署 hash、回收过期租约、抢占最久未访问临时租约）；`PATCH /api/preview-hash/:id` 传 `source`（`auto`/`manual`）即临时/永久策略转换。Agent 无登录态时用 `platform_service` 的 `preview_hash_list` / `preview_hash_add`，不要用 `http_fetch` 调这些接口。
 
-私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example.com 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.svc.example.com` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台登录 Cookie `mesh_session` 在平台主域名下以 `Domain=.<平台主域名>` 种下，自身与预览 hash 子域共享，私密 hash 服务免换票；服务会话 8 小时。
+私密服务子域和 `/svc` 接受 `Authorization: Bearer <平台令牌>` 直通；也可以用登录后的 Cookie。平台登录会在 example 同注册域种 `mesh_svc` 父域 Cookie，让 `*.example.com` 服务子域零跳转自动鉴权；该 Cookie 只对服务子域和 `/svc` 生效，平台 API 不认。`*.svc.example.com` 不共享该 Cookie，浏览器走主站一次性换票并种 host-only 服务 Cookie，API 可请求 `/api/dommap/ticket?host=...&next=...`（`Accept: application/json`）取得票据，再到服务主机 `/.mesh-auth` 换取 Cookie。平台登录 Cookie `mesh_session` 在平台主域名下以 `Domain=.<平台主域名>` 种下，自身与预览 hash 子域共享，私密 hash 服务免换票；服务会话 8 小时。
 
 Cookie 是 API 客户端主口径：先 `POST /api/login` 保存 Cookie jar，再访问 `*.example.com` 服务子域。Bearer 是平台级备选，泄露面等同平台登录态，不要写死进程序；每端口独立令牌列为后续可选。示例和代理部署见仓库 README。`mesh_svc` 不能调用平台 API；直连 `workers.dev` 伪造 `x-forwarded-host` 只会改变路由目标，不会放宽鉴权。
 

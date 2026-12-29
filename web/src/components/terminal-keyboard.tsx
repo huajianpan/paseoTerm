@@ -80,10 +80,9 @@ th.connect(tg); tg.connect(ctx.destination); th.start(t); th.stop(t + 0.07);
 } catch { /* 音频不可用时静默 */}
 }
 
-export function TerminalKeyboard({ onData, onSpecial, onHeightChange }: {
+export function TerminalKeyboard({ onData, onSpecial }: {
 onData: (data: string) => void;
 onSpecial: (data: string, key: string, modifiers?: { ctrl: boolean; shift: boolean; alt: boolean }) => void;
-onHeightChange?: (height: number) => void;
 }) {
 const { t} = useTranslation();
 const [settings, setSettings] = useState<KbSettings>(loadSettings);
@@ -171,26 +170,6 @@ useLayoutEffect(() => {
     window.removeEventListener("resize", keepPanelInView);
   };
 }, []);
-
-useLayoutEffect(() => {
-  if (collapsed || settings.bottom > 0) {
-    onHeightChange?.(0);
-    return () => { onHeightChange?.(0); };
-  }
-  const panel = panelRef.current;
-  if (!panel) {
-    onHeightChange?.(0);
-    return;
-  }
-  const report = () => onHeightChange?.(Math.ceil(panel.getBoundingClientRect().height));
-  report();
-  const observer = new ResizeObserver(report);
-  observer.observe(panel);
-  return () => {
-    observer.disconnect();
-    onHeightChange?.(0);
-  };
-}, [collapsed, onHeightChange, settings.bottom, settings.size]);
 
 useEffect(() => {
   const clampBall = () => {

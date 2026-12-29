@@ -35,7 +35,7 @@
 //                    ALL file reads/writes stay inside it; absolute paths and
 //                    ".." escapes are rejected.
 //   BRIDGE_PEERS     (optional) comma list of serverIds this adapter bridges
-//                    for, e.g. "srv_o8CtnstfictY,srv_iKia7rXG1fnD". Their
+//                    for, e.g. "srv_demo_a,srv_demo_b". Their
 //                    daemon connections are read from the hosts file below.
 //   PASEO_HOSTS_FILE (optional) hosts.json path (default: ~/.paseo/hosts.json)
 //   BRIDGE_CWDS      (optional) comma list of serverId=path pairs pinning

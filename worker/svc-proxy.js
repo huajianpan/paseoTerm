@@ -235,7 +235,7 @@ class SvcReader {
   take(length) {
     const chunk = this.chunk.subarray(0, length);
     this.chunk = this.chunk.subarray(chunk.length);
-    this.stream.noteConsumed(chunk.length);
+    this.stream.noteConsumed?.(chunk.length);
     return chunk;
   }
   async read(max) {

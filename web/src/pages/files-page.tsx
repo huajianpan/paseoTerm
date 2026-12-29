@@ -124,7 +124,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
   const active = usePageActive();
   const navigate = useNavigate();
   const [queryParams, setQueryParams] = useSearchParams();
-  const { cache, load, home: loadHome, isLoading } = useDirectories(mesh);
+  const { cache, load, home: loadHome, isLoading, evictEntries } = useDirectories(mesh);
   const settings = useResource<{ settings: Record<string, number> }>("/api/llm/settings");
   const limits: FileLimits = fileLimits(settings.data?.settings);
   const [activePeer, setActivePeer] = useState("");
@@ -789,6 +789,11 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
     const controller = new AbortController();
     cancelActions.current.set(id, () => controller.abort());
     addTransfer({ id, label: `${itemsLabel(action.peer.serverId, action.items)} → ${t("删除")}`, title: itemsTitle(action.peer.serverId, action.items), kind: "delete", done: 0, total: action.items.length, status: "active" });
+    // 非阻塞删除（用户 2026-12-29）：确认后弹窗立即关，后台删除；
+    // 列表乐观移除，进度/完成走悬浮 Toast 与传输抽屉，失败 refresh 恢复。
+    evictEntries(action.peer.serverId, action.items.map((item) => item.path));
+    if (action.peer.serverId === activePeer) setSelected(new Set());
+    setMessage(uiMessage("正在后台删除 {{count}} 项…", { count: action.items.length }));
     let done = 0;
     const failed: FileRef[] = [];
     let lastFailure = "";
@@ -813,7 +818,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
       const summary = t("{{count}} 项删除失败", { count: failed.length });
       updateTransfer(id, { status: "error", detail: lastFailure ? `${summary}（${lastFailure}）` : summary });
       setError(t("{{count}} 项删除失败，可在右上角「传输与操作」中重试", { count: failed.length }));
-    } else if (done === action.items.length) updateTransfer(id, { status: "done" });
+    } else if (done === action.items.length) { updateTransfer(id, { status: "done" }); setMessage(uiMessage("已删除 {{count}} 项", { count: done })); }
     if (action.peer.serverId === activePeer) setSelected(new Set());
     await refresh([...directoriesToRefresh], action.peer.serverId);
     if (action.peer.serverId === activePeer) {
@@ -1695,7 +1700,7 @@ export default function FilesPage({ mesh, peers }: { mesh: Mesh; peers: Peer[] }
         description={deleting.items.length > 1
           ? t("删除选中的 {{count}} 项（{{names}}{{more}}）？此操作不可撤销。", { count: deleting.items.length, names: deleting.items.map((item) => baseName(item.path, separator(deleting.peer, item.path))).slice(0, 8).join("、"), more: deleting.items.length > 8 ? t(" 等") : "" })
           : t("删除 {{path}} ？此操作不可撤销。", { path: deleting.items[0]?.path ?? "" })}
-        action={() => remove(deleting)} onClose={() => setDeleting(null)} />}
+        action={async () => { const value = deleting; setDeleting(null); void remove(value); }} onClose={() => setDeleting(null)} />}
       {pending && !pending.cross && samePeerSource && <SamePeerDestinationDialog peer={samePeerSource} mode={pending.mode} count={pending.items.length}
         initialPath={samePeerDir} root={treeRootFor(samePeerSource, samePeerDir, samePeerHome, treeRoots[samePeerSource.serverId] ?? "")} cache={cache} load={load}
         onSubmit={(path) => { const value = pending; setPending(null); void samePeerMove(path, value.mode, value.items, peerById(peers, value.sourcePeer)); }} onClose={() => setPending(null)} />}

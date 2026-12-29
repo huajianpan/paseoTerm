@@ -29,8 +29,14 @@ let nextSnapshot = "";
 let terminalData;
 let terminalExit;
 
+let createCalls = 0;
+let createGate = null;
 const fakeClient = {
-  async createTerminal() { return { terminalId: "term_termrestore_fake" }; },
+  async createTerminal() {
+    createCalls++;
+    if (createGate) await createGate;
+    return { terminalId: "term_termrestore_fake" };
+  },
   async subscribeTerminal(_id, onData, onExit) {
     terminalData = onData;
     terminalExit = onExit;
@@ -90,6 +96,48 @@ const freshReplayAt = freshPage.messages.findIndex((message) => message.type ===
 check("a fresh page resets before the room's full replay",
   freshResetAt >= 0 && freshReplayAt > freshResetAt,
   freshPage.messages);
+
+// Duplicate term_open for an existing session attaches instead of
+// erroring "duplicate sessionId" (reconnect resending open).
+const dup = endpoint();
+const createsBeforeDup = createCalls;
+await room.onBrowserTerm(dup.ws, { type: "term_open", sessionId: SID, peerId: PEER, cols: 80, rows: 24 });
+check("duplicate term_open attaches without error or a second terminal",
+  !dup.messages.some((message) => message.type === "term_error")
+    && dup.messages.some((message) => message.type === "term_opened" && message.sessionId === SID)
+    && createCalls === createsBeforeDup,
+  dup.messages);
+
+// Concurrent duplicate open while creation is still in flight queues
+// behind it and attaches; only one terminal is created.
+let releaseCreate;
+createGate = new Promise((resolve) => { releaseCreate = resolve; });
+const SID2 = "ts_termrestore_concurrent";
+const concA = endpoint();
+const concB = endpoint();
+const createsBeforeConc = createCalls;
+const openA = room.onBrowserTerm(concA.ws, { type: "term_open", sessionId: SID2, peerId: PEER, cols: 80, rows: 24 });
+await new Promise((resolve) => setTimeout(resolve, 20));
+const openB = room.onBrowserTerm(concB.ws, { type: "term_open", sessionId: SID2, peerId: PEER, cols: 80, rows: 24 });
+releaseCreate();
+createGate = null;
+await Promise.all([openA, openB]);
+check("concurrent duplicate term_open creates one terminal and both pages open",
+  createCalls === createsBeforeConc + 1
+    && concA.messages.some((message) => message.type === "term_opened" && message.sessionId === SID2)
+    && concB.messages.some((message) => message.type === "term_opened" && message.sessionId === SID2)
+    && !concB.messages.some((message) => message.type === "term_error"),
+  { a: concA.messages, b: concB.messages });
+
+// Attach for a session the room no longer holds reopens in place
+// under the same sessionId when the page supplies the peer.
+const SID3 = "ts_termrestore_attach_open";
+const attachOpen = endpoint();
+await room.onBrowserTerm(attachOpen.ws, { type: "term_attach", sessionId: SID3, peerId: PEER, sinceSeq: 0 });
+check("attach with peerId for an unknown session reopens in place",
+  attachOpen.messages.some((message) => message.type === "term_opened" && message.sessionId === SID3)
+    && !attachOpen.messages.some((message) => message.type === "term_error"),
+  attachOpen.messages);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

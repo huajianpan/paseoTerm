@@ -1773,15 +1773,27 @@ html[data-theme="dark"] .mesh-termbot-composer { background: var(--lobe-color-bg
 .mesh-termbot-popup,
 .mesh-termbot-popup.ant-popover,
 .mesh-termbot-popup.ant-select-dropdown { z-index: 16500 !important; }
+/* The positioners live under a classless Lobe portal root
+   (body > div, inline position:fixed; z-index:1100) which caps the
+   whole subtree: raising the positioner alone left menus behind the
+   terminal file-preview backdrop (13000) — DOM present, invisible
+   (user screenshot 2026-12-29, headless reproduced). Raise the
+   portal root itself whenever it hosts a floating layer. */
+div:has(> div > .lobe-menu-positioner, > div > .lobe-dropdown-menu__positioner, > div > .lobe-context-menu__positioner, > div > .lobe-select__positioner, > div > .lobe-popover__positioner, > div > .lobe-auto-complete__positioner, > div > .lobe-tooltip__positioner) { z-index: 16500 !important; }
 .lobe-tooltip__positioner,
 .lobe-tooltip { z-index: 17000 !important; }
 
-/* Button loading spinner / icon vertical centering (refresh buttons):
-   the spinner slot is a flex item whose line box can sit high against
-   the label; pin it (and the icon slot) to the button's cross axis. */
-.lobe-button { align-items: center; }
-.lobe-button__spinner,
-.lobe-button__icon { align-self: center; display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+/* Button loading spinner vertical centering (refresh buttons) only.
+   Do NOT restyle .lobe-button__icon: Lobe stacks the icon and the
+   spinner placeholder inside it; forcing display:inline-flex lays
+   them side by side, doubling the icon slot width (14→26px) — that
+   inflated icon+label buttons and pushed icon-only buttons (⋯)
+   off-center. align-self on the spinner alone is enough. */
+/* Spinner glyph sits in an inline span whose baseline drops it ~4px
+   below the label (delete-confirm loading, 2026-12-29); flex-center
+   the visual wrapper. Still do not touch .lobe-button__icon. */
+.lobe-button__spinner { align-self: center; }
+.lobe-button__spinner > span { display: flex; align-items: center; justify-content: center; }
 .mesh-toast-portal-root,
 .lobe-toast-viewport,
 .lobe-toast-root,
